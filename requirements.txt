@@ -1,0 +1,11 @@
+# Pinned to the versions this was developed and verified against.
+# Only four direct dependencies -- the arena talks to every model provider
+# through OpenRouter's OpenAI-compatible endpoint, with first-party Anthropic
+# and Gemini paths as alternates.
+
+fastapi==0.128.0
+uvicorn[standard]==0.40.0   # [standard] pulls in websockets, needed by /ws
+openai==2.16.0              # also drives OpenRouter via base_url override
+anthropic==0.71.0           # first-party path for Sonnet / Opus / Haiku
+
+# Gemini and ElevenLabs are called over plain urllib from the stdlib -- no SDK.

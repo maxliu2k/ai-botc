@@ -1,0 +1,41 @@
+# --- Secrets. Never commit. -------------------------------------------------
+# app/avalon.py and app/botc_server.py read provider keys from this directory
+# (see README "API keys"). It must stay untracked -- the files inside are live
+# credentials, not templates.
+keys/
+*.key
+.env
+.env.*
+
+# --- Runtime state ----------------------------------------------------------
+# Written by botc_server._persist() on every persistent event.
+app/.botc_autosave.json
+app/.botc_autosave.tmp
+app/.botc_autosave.json.bak*
+*.sqlite
+*.sqlite3
+
+# --- Python -----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Editors / OS -----------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Official Blood on the Clocktower character art -------------------------
+# TPI's Terms of Use permit personal use of the original visual assets but not
+# distributing them or incorporating them into a digital tool. So the 22 role
+# icons (good + evil recolours) and the generic "custom" mark are NOT shipped
+# here -- fetch your own copies. See README "Character art".
+# ccc.png is exempt: it is TPI's Community Created Content badge, which the
+# Community Created Content Policy explicitly grants permission to use.
+app/static/botc/*.webp

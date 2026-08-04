@@ -1,0 +1,925 @@
+from __future__ import annotations
+
+import asyncio
+
+from app.botc import (
+    ALIGNMENT_EVIL,
+    ALIGNMENT_GOOD,
+    CHARACTERS,
+    DISTRIBUTION,
+    EVIL_TEAMS,
+    PHASE_NIGHT,
+    TEAM_DEMON,
+    TEAM_MINION,
+    TEAM_OUTSIDER,
+    TEAM_TOWNSFOLK,
+    BotcGame,
+    ScriptedDayAgent,
+    ScriptedNightAgent,
+    open_day,
+    public_summary,
+    resolve_execution,
+    run_botc_game,
+    run_day,
+    run_first_night,
+    run_nominations,
+    run_other_night,
+    run_whisper_round,
+    tally_nomination,
+    team_of,
+)
+
+
+def _seat_of(game, character):
+    return next(p.player_id for p in game.state.players if p.character == character)
+
+
+def _info_for(game, recipient, kind):
+    return [e for e in game.state.night_info_log if e["recipient"] == recipient and e["kind"] == kind]
+
+
+SEATS_10 = ["o3", "GPT-5.4", "Flash", "Pro", "Haiku", "Sonnet", "Opus", "Grok", "Kimi", "DeepSeek"]
+
+# A pinned Baron board for 10 players: 5 TF / 2 OUT (incl. Drunk) / 2 MIN (incl. Baron) / 1 DEM.
+BARON_DRUNK_BOARD = [
+    "washerwoman", "empath", "chef", "monk", "soldier",   # 5 townsfolk
+    "saint", "drunk",                                       # 2 outsiders
+    "baron", "poisoner",                                    # 2 minions
+    "imp",                                                  # demon
+]
+
+
+def _counts(game):
+    counts = {TEAM_TOWNSFOLK: 0, TEAM_OUTSIDER: 0, TEAM_MINION: 0, TEAM_DEMON: 0}
+    for p in game.state.players:
+        counts[p.team] += 1
+    return counts
+
+
+def test_default_distribution_10() -> None:
+    game = BotcGame(SEATS_10)
+    assert game.state.current_phase == PHASE_NIGHT
+    assert game.state.night_number == 1
+    counts = _counts(game)
+    # 10 players with no Baron rolled -> base 7/0/2/1; with a Baron -> 5/2/2/1.
+    assert counts[TEAM_DEMON] == 1
+    assert counts[TEAM_MINION] == 2
+    has_baron = any(p.character == "baron" for p in game.state.players)
+    if has_baron:
+        assert counts[TEAM_TOWNSFOLK] == 5 and counts[TEAM_OUTSIDER] == 2
+    else:
+        assert counts[TEAM_TOWNSFOLK] == 7 and counts[TEAM_OUTSIDER] == 0
+
+
+def test_every_player_count_setup_is_legal() -> None:
+    for n in DISTRIBUTION:
+        seats = [f"P{i}" for i in range(n)]
+        for _ in range(8):  # exercise Baron / Drunk branches across seeds
+            game = BotcGame(seats)
+            counts = _counts(game)
+            assert sum(counts.values()) == n
+            assert counts[TEAM_DEMON] == 1
+            # in-play characters are unique
+            chars = game.characters_in_play()
+            assert len(set(chars)) == len(chars)
+
+
+def test_baron_modifies_outsider_count() -> None:
+    game = BotcGame(SEATS_10, force_characters=BARON_DRUNK_BOARD)
+    counts = _counts(game)
+    assert counts == {TEAM_TOWNSFOLK: 5, TEAM_OUTSIDER: 2, TEAM_MINION: 2, TEAM_DEMON: 1}
+
+
+def test_drunk_believes_a_townsfolk_and_hides_truth() -> None:
+    game = BotcGame(SEATS_10, force_characters=BARON_DRUNK_BOARD)
+    drunk = next(p for p in game.state.players if p.character == "drunk")
+    # The Drunk is truly an Outsider...
+    assert drunk.team == TEAM_OUTSIDER
+    assert drunk.alignment == ALIGNMENT_GOOD
+    # ...but believes it is some Townsfolk that is NOT actually in play.
+    assert team_of(drunk.believed_character) == TEAM_TOWNSFOLK
+    assert drunk.believed_character not in game.characters_in_play()
+    # Its own observation never reveals the truth: it sees a good Townsfolk.
+    obs = game.build_observation(drunk.player_id)
+    assert obs["self_character"] == drunk.believed_character
+    assert obs["self_character"] != "drunk"
+    assert obs["self_team"] == TEAM_TOWNSFOLK
+    assert obs["self_alignment"] == ALIGNMENT_GOOD
+    assert "known_evil" not in obs  # the Drunk is not evil
+    # The Grimoire still records the truth.
+    assert game.state.grimoire.drunk_seat == drunk.player_id
+
+
+def test_evil_team_knows_each_other_and_demon_gets_bluffs() -> None:
+    game = BotcGame(SEATS_10, force_characters=BARON_DRUNK_BOARD)
+    demon = next(p for p in game.state.players if p.team == TEAM_DEMON)
+    minion = next(p for p in game.state.players if p.team == TEAM_MINION)
+
+    demon_obs = game.build_observation(demon.player_id)
+    minion_obs = game.build_observation(minion.player_id)
+
+    # Each evil player sees the other two evil seats.
+    assert len(demon_obs["known_evil"]) == 2
+    assert len(minion_obs["known_evil"]) == 2
+    assert demon_obs["demon_player_id"] == demon.player_id
+    assert minion_obs["demon_player_id"] == demon.player_id
+
+    # Only the demon receives bluffs: 3 good characters not in play.
+    assert len(demon_obs["bluffs"]) == 3
+    assert "bluffs" not in minion_obs
+    in_play = set(game.characters_in_play())
+    for bluff in demon_obs["bluffs"]:
+        assert bluff not in in_play
+        assert CHARACTERS[bluff].team in (TEAM_TOWNSFOLK, TEAM_OUTSIDER)
+
+
+def test_fortune_teller_red_herring_is_a_good_player() -> None:
+    board = [
+        "fortuneteller", "washerwoman", "empath", "chef", "monk", "soldier", "mayor",  # 7 TF
+        "poisoner", "spy",                                                              # 2 MIN
+        "imp",                                                                          # demon
+    ]
+    game = BotcGame(SEATS_10, force_characters=board)
+    rh = game.state.grimoire.red_herring_seat
+    assert rh is not None
+    assert game.player(rh).team in (TEAM_TOWNSFOLK, TEAM_OUTSIDER)
+
+
+def test_first_night_order_is_correct() -> None:
+    # Legal Baron board (5 TF / 2 OUT / 2 MIN / 1 DEM) that includes Butler.
+    board = [
+        "washerwoman", "librarian", "investigator", "chef", "empath",  # 5 townsfolk
+        "butler", "saint",                                             # 2 outsiders
+        "poisoner", "baron",                                          # 2 minions
+        "imp",                                                        # demon
+    ]
+    game = BotcGame(SEATS_10, force_characters=board)
+    steps = game.first_night_order()
+    kinds = [k for k, _ in steps]
+    # Meta steps come first.
+    assert kinds[0] == "minion_info"
+    assert kinds[1] == "demon_info"
+
+    # Map remaining character steps back to their character ids, in order.
+    char_seq = [game.player(seat).character for kind, seat in steps if kind == "character"]
+    # Poisoner first, Butler last; info roles in between; Imp has no first-night action.
+    assert char_seq[0] == "poisoner"
+    assert char_seq[-1] == "butler"
+    assert "imp" not in char_seq
+    assert char_seq.index("poisoner") < char_seq.index("washerwoman")
+    assert char_seq.index("chef") < char_seq.index("butler")
+
+
+def test_other_night_order_monk_before_imp_before_empath() -> None:
+    board = [
+        "empath", "monk", "undertaker", "ravenkeeper", "soldier", "mayor", "virgin",
+        "poisoner", "spy",
+        "imp",
+    ]
+    game = BotcGame(SEATS_10, force_characters=board)
+    seq = [game.player(seat).character for _kind, seat in game.other_night_order()]
+    assert seq[0] == "poisoner"
+    assert seq.index("monk") < seq.index("imp")
+    assert seq.index("imp") < seq.index("empath")
+    # First-night-only info roles do not wake on later nights.
+    assert "undertaker" in seq  # each-night-except-first DOES wake
+
+
+def test_win_good_when_demon_dead() -> None:
+    game = BotcGame(SEATS_10, force_characters=BARON_DRUNK_BOARD)
+    demon = next(p for p in game.state.players if p.team == TEAM_DEMON)
+    demon.alive = False
+    assert game.check_win() == ALIGNMENT_GOOD
+
+
+def test_win_evil_when_two_alive() -> None:
+    game = BotcGame(SEATS_10, force_characters=BARON_DRUNK_BOARD)
+    # Kill everyone except the demon and one other -> 2 alive, demon still up.
+    demon = next(p for p in game.state.players if p.team == TEAM_DEMON)
+    survivors = {demon.player_id, next(p.player_id for p in game.state.players if p.player_id != demon.player_id)}
+    for p in game.state.players:
+        if p.player_id not in survivors:
+            p.alive = False
+    assert game.check_win() == ALIGNMENT_EVIL
+
+
+def test_illegal_forced_setup_rejected() -> None:
+    bad = ["imp", "poisoner", "spy"] + ["washerwoman"] * 7  # duplicates + wrong counts
+    try:
+        BotcGame(SEATS_10, force_characters=bad)
+    except Exception as exc:
+        assert "Illegal" in str(exc) or "Duplicate" in str(exc)
+    else:
+        raise AssertionError("expected an illegal-setup error")
+
+
+# --------------------------------------------------------------------------
+# Milestone 2 — serial night engine
+# --------------------------------------------------------------------------
+INFO_BOARD = [  # legal Baron board with all first-night info roles
+    "washerwoman", "librarian", "investigator", "chef", "empath",  # 5 TF
+    "butler", "saint",                                             # 2 OUT
+    "poisoner", "baron",                                           # 2 MIN
+    "imp",                                                         # demon
+]
+
+
+def test_minion_and_demon_info_first_night() -> None:
+    game = BotcGame(SEATS_10, force_characters=INFO_BOARD)
+    asyncio.run(run_first_night(game))
+    demon = _seat_of(game, "imp")
+    minion_seats = {p.player_id for p in game.state.players if p.team == TEAM_MINION}
+
+    for ms in minion_seats:
+        info = _info_for(game, ms, "minion_info")[0]["payload"]
+        assert info["demon"] == demon
+        assert set(info["fellow_minions"]) == minion_seats - {ms}
+
+    demon_info = _info_for(game, demon, "demon_info")[0]["payload"]
+    assert set(demon_info["minions"]) == minion_seats
+    assert len(demon_info["bluffs"]) == 3
+
+
+def test_washerwoman_info_is_truthful() -> None:
+    game = BotcGame(SEATS_10, force_characters=INFO_BOARD)
+    asyncio.run(run_first_night(game))
+    ww = _seat_of(game, "washerwoman")
+    payload = _info_for(game, ww, "washerwoman")[0]["payload"]
+    shown_char, shown_players = payload["character"], payload["players"]
+    # Exactly one of the two shown players really holds the named Townsfolk character.
+    matches = [pid for pid in shown_players if game.player(pid).character == shown_char]
+    assert len(matches) == 1
+    assert CHARACTERS[shown_char].team == TEAM_TOWNSFOLK
+    assert ww not in shown_players
+
+
+def test_chef_and_empath_counts_match_grimoire() -> None:
+    game = BotcGame(SEATS_10, force_characters=INFO_BOARD)
+    asyncio.run(run_first_night(game))
+    # Recompute Chef pairs independently from the true seating.
+    players = game.state.players
+    n = len(players)
+    expected_pairs = sum(
+        1 for i in range(n)
+        if players[i].team in EVIL_TEAMS and players[(i + 1) % n].team in EVIL_TEAMS
+    )
+    chef = _seat_of(game, "chef")
+    assert _info_for(game, chef, "chef")[0]["payload"]["count"] == expected_pairs
+
+    empath = _seat_of(game, "empath")
+    left, right = game.living_neighbors(empath)
+    expected_emp = sum(1 for nb in (left, right) if nb is not None and players[nb].team in EVIL_TEAMS)
+    assert _info_for(game, empath, "empath")[0]["payload"]["count"] == expected_emp
+
+
+def test_fortune_teller_detects_demon_and_red_herring() -> None:
+    board = [
+        "fortuneteller", "washerwoman", "empath", "chef", "monk", "soldier", "mayor",
+        "poisoner", "spy",
+        "imp",
+    ]
+    demon_pick = {}
+
+    def script(game, pid, request):
+        if request["action"] == "fortune_teller":
+            return {"targets": demon_pick["targets"]}
+        return {"targets": request["legal_targets"][: request["n_targets"]]}
+
+    # Case A: FT picks the demon -> yes.
+    game = BotcGame(SEATS_10, force_characters=board)
+    ft, imp = _seat_of(game, "fortuneteller"), _seat_of(game, "imp")
+    good_non_rh = next(
+        p.player_id for p in game.state.players
+        if p.team not in EVIL_TEAMS and p.player_id not in (ft, game.state.grimoire.red_herring_seat)
+    )
+    demon_pick["targets"] = [imp, good_non_rh]
+    asyncio.run(run_first_night(game, ScriptedNightAgent(script)))
+    assert _info_for(game, ft, "fortune_teller")[0]["payload"]["demon_present"] is True
+
+    # Case B: FT picks the red herring (a good player) -> still yes.
+    game = BotcGame(SEATS_10, force_characters=board)
+    ft = _seat_of(game, "fortuneteller")
+    rh = game.state.grimoire.red_herring_seat
+    other_good = next(
+        p.player_id for p in game.state.players
+        if p.team not in EVIL_TEAMS and p.player_id not in (ft, rh)
+    )
+    demon_pick["targets"] = [rh, other_good]
+    asyncio.run(run_first_night(game, ScriptedNightAgent(script)))
+    assert _info_for(game, ft, "fortune_teller")[0]["payload"]["demon_present"] is True
+
+
+def _kill_board():
+    # 10p Baron board: Monk, Soldier, Ravenkeeper present; Poisoner + Baron minions; Imp.
+    return [
+        "monk", "soldier", "ravenkeeper", "empath", "chef",  # 5 TF
+        "saint", "recluse",                                  # 2 OUT
+        "poisoner", "baron",                                 # 2 MIN
+        "imp",                                               # demon
+    ]
+
+
+def _run_night2_with_targets(game, *, imp_target=None, monk_target=None, poison_target=None,
+                             ravenkeeper_target=None):
+    def script(game, pid, request):
+        action = request["action"]
+        if action == "kill" and imp_target is not None:
+            return {"targets": [imp_target]}
+        if action == "protect" and monk_target is not None:
+            return {"targets": [monk_target]}
+        if action == "poison":
+            # Default the Poisoner to the Baron: harmless to every scenario here,
+            # so an unspecified poison never randomly hits the role under test.
+            return {"targets": [poison_target if poison_target is not None else _seat_of(game, "baron")]}
+        if action == "ravenkeeper" and ravenkeeper_target is not None:
+            return {"targets": [ravenkeeper_target]}
+        return {"targets": request["legal_targets"][: request["n_targets"]]}
+
+    game.state.day_number = 1
+    game.state.night_number = 2
+    asyncio.run(run_other_night(game, ScriptedNightAgent(script)))
+
+
+def test_imp_kill_succeeds_on_unprotected_target() -> None:
+    game = BotcGame(SEATS_10, force_characters=_kill_board())
+    victim = _seat_of(game, "empath")
+    _run_night2_with_targets(game, imp_target=victim,
+                             monk_target=_seat_of(game, "soldier"))  # Monk guards someone else
+    assert game.player(victim).alive is False
+    assert any(d["player_id"] == victim and d["cause"] == "demon" for d in game.state.deaths_history)
+
+
+def test_monk_protection_blocks_kill() -> None:
+    game = BotcGame(SEATS_10, force_characters=_kill_board())
+    victim = _seat_of(game, "empath")
+    _run_night2_with_targets(game, imp_target=victim, monk_target=victim)
+    assert game.player(victim).alive is True
+    assert not game.state.deaths_history
+
+
+def test_soldier_is_immune() -> None:
+    game = BotcGame(SEATS_10, force_characters=_kill_board())
+    soldier = _seat_of(game, "soldier")
+    _run_night2_with_targets(game, imp_target=soldier, monk_target=_seat_of(game, "empath"))
+    assert game.player(soldier).alive is True
+
+
+def test_poisoned_monk_protection_fails() -> None:
+    game = BotcGame(SEATS_10, force_characters=_kill_board())
+    victim = _seat_of(game, "empath")
+    monk = _seat_of(game, "monk")
+    # Poisoner (acts first) poisons the Monk; Monk then "protects" the victim but it fails.
+    _run_night2_with_targets(game, imp_target=victim, monk_target=victim, poison_target=monk)
+    assert game.player(victim).alive is False
+
+
+def test_poisoned_imp_does_not_kill() -> None:
+    game = BotcGame(SEATS_10, force_characters=_kill_board())
+    victim = _seat_of(game, "empath")
+    imp = _seat_of(game, "imp")
+    _run_night2_with_targets(game, imp_target=victim, monk_target=_seat_of(game, "soldier"),
+                             poison_target=imp)
+    assert game.player(victim).alive is True
+
+
+def test_ravenkeeper_wakes_on_death_and_learns_truth() -> None:
+    game = BotcGame(SEATS_10, force_characters=_kill_board())
+    rk = _seat_of(game, "ravenkeeper")
+    learn_target = _seat_of(game, "poisoner")
+    _run_night2_with_targets(game, imp_target=rk, monk_target=_seat_of(game, "empath"),
+                             ravenkeeper_target=learn_target)
+    assert game.player(rk).alive is False
+    info = _info_for(game, rk, "ravenkeeper")
+    assert info and info[0]["payload"]["learned_character"] == "poisoner"
+
+
+def test_undertaker_learns_executed_character() -> None:
+    board = [
+        "undertaker", "monk", "soldier", "empath", "chef",  # 5 TF
+        "saint", "recluse",                                 # 2 OUT
+        "poisoner", "baron",                                # 2 MIN
+        "imp",
+    ]
+    game = BotcGame(SEATS_10, force_characters=board)
+    # Simulate yesterday's execution of the Recluse on day 1.
+    game.state.day_number = 1
+    game.record_execution(_seat_of(game, "recluse"))
+    game.state.day_number = 1
+    game.state.night_number = 2
+
+    # Point the Imp at the (immune) Soldier so it never kills the Undertaker
+    # before it wakes; poison the Baron so the Undertaker's info stays intact.
+    def script(g, pid, req):
+        if req["action"] == "kill":
+            return {"targets": [_seat_of(g, "soldier")]}
+        if req["action"] == "poison":
+            return {"targets": [_seat_of(g, "baron")]}
+        return {"targets": req["legal_targets"][: req["n_targets"]]}
+
+    asyncio.run(run_other_night(game, ScriptedNightAgent(script)))
+    ut = _seat_of(game, "undertaker")
+    payload = _info_for(game, ut, "undertaker")[0]["payload"]
+    assert payload["executed_character"] == "recluse"
+
+
+# --------------------------------------------------------------------------
+# Milestone 3 — day engine (voting math, nominations, execution, whispers)
+# --------------------------------------------------------------------------
+VOTE_BOARD = [
+    "washerwoman", "librarian", "investigator", "chef", "empath", "monk", "mayor",  # 7 TF
+    "poisoner", "spy",                                                              # 2 MIN
+    "imp",                                                                          # demon
+]
+
+
+def _all_alive_game(board=None):
+    game = BotcGame(SEATS_10, force_characters=board or VOTE_BOARD)
+    game.state.day_number = 1  # pretend we are mid-day-1
+    game.reset_for_new_day()
+    return game
+
+
+def test_voting_order_starts_left_of_nominee() -> None:
+    game = _all_alive_game()
+    order = game.voting_order(3)
+    assert order == [4, 5, 6, 7, 8, 9, 0, 1, 2, 3]  # clockwise from nominee's left, nominee last
+
+
+def test_threshold_exactly_met_puts_on_block() -> None:
+    game = _all_alive_game()  # 10 alive -> threshold 5
+    yes = {0, 1, 2, 3, 4}
+    raw = {i: (i in yes) for i in game.voting_order(7)}
+    rec = tally_nomination(game, 7, raw)
+    assert rec["yes"] == 5 and rec["threshold"] == 5 and rec["on_block"] is True
+    assert game.state.on_the_block == 7
+
+
+def test_below_threshold_not_on_block() -> None:
+    game = _all_alive_game()
+    raw = {i: (i in {0, 1, 2, 3}) for i in game.voting_order(7)}  # 4 < 5
+    rec = tally_nomination(game, 7, raw)
+    assert rec["on_block"] is False and game.state.on_the_block is None
+
+
+def test_tie_clears_block_but_count_to_beat_persists() -> None:
+    game = _all_alive_game()  # threshold 5
+    raw1 = {i: (i in {0, 1, 2, 3, 4}) for i in game.voting_order(7)}
+    tally_nomination(game, 7, raw1)            # 5 -> on block
+    assert game.state.on_the_block == 7
+    raw2 = {i: (i in {0, 1, 2, 3, 5}) for i in game.voting_order(8)}
+    rec2 = tally_nomination(game, 8, raw2)     # 5 -> ties -> no one on block
+    assert rec2["tie"] is True and game.state.on_the_block is None
+    assert game.state.on_the_block_tally == 5
+    raw3 = {i: (i in {0, 1, 2, 3, 5, 6}) for i in game.voting_order(9)}
+    rec3 = tally_nomination(game, 9, raw3)     # 6 > 5 -> on block
+    assert rec3["on_block"] is True and game.state.on_the_block == 9
+
+
+def test_ghost_vote_is_single_use() -> None:
+    game = _all_alive_game()
+    ghost = 5
+    game.player(ghost).alive = False
+    game.player(ghost).is_ghost = True
+    assert ghost in game.voting_order(0)                  # has a vote -> eligible
+    raw = {i: (i == ghost) for i in game.voting_order(0)}
+    tally_nomination(game, 0, raw)
+    assert game.player(ghost).ghost_vote_available is False
+    assert ghost not in game.voting_order(0)              # spent -> no longer eligible
+
+
+def test_butler_vote_requires_master() -> None:
+    board = [
+        "washerwoman", "librarian", "investigator", "chef", "empath",  # 5 TF
+        "butler", "saint",                                             # 2 OUT
+        "poisoner", "baron",                                           # 2 MIN
+        "imp",
+    ]
+    game = _all_alive_game(board=board)
+    butler = _seat_of(game, "butler")
+    master = next(i for i in game.living_ids() if i != butler)
+    game.state.grimoire.reminder_tokens.append(
+        __import__("app.botc", fromlist=["ReminderToken"]).ReminderToken(master, "Master", "butler")
+    )
+    # Butler votes yes but the master does not -> butler's yes is invalid.
+    raw = {i: False for i in game.voting_order(0)}
+    raw[butler] = True
+    rec = tally_nomination(game, 0, raw)
+    assert rec["yes"] == 0
+    # Now master votes too -> butler's yes counts.
+    game.reset_for_new_day()
+    raw2 = {i: False for i in game.voting_order(0)}
+    raw2[butler] = True
+    raw2[master] = True
+    rec2 = tally_nomination(game, 0, raw2)
+    assert rec2["yes"] == 2
+
+
+def test_virgin_executes_townsfolk_nominator() -> None:
+    board = [
+        "virgin", "washerwoman", "investigator", "chef", "empath", "monk", "mayor",
+        "poisoner", "spy",
+        "imp",
+    ]
+    game = _all_alive_game(board=board)
+    virgin = _seat_of(game, "virgin")
+    townsfolk_nominator = _seat_of(game, "chef")
+
+    def script(g, pid, req):
+        if req["kind"] == "nominate" and pid == townsfolk_nominator:
+            return {"target": virgin, "statement": ""}
+        if req["kind"] == "nominate":
+            return {"target": None}
+        return {"vote": False}
+
+    # Run nominations only (seat-order pass reaches the Chef).
+    asyncio.run(run_nominations(game, ScriptedDayAgent(script)))
+    assert game.player(townsfolk_nominator).alive is False
+    assert any(e["player_id"] == townsfolk_nominator for e in game.state.executions_history)
+
+
+def test_virgin_does_not_trigger_on_evil_nominator() -> None:
+    board = [
+        "virgin", "washerwoman", "investigator", "chef", "empath", "monk", "mayor",
+        "poisoner", "spy",
+        "imp",
+    ]
+    game = _all_alive_game(board=board)
+    virgin = _seat_of(game, "virgin")
+    evil_nominator = _seat_of(game, "poisoner")
+
+    def script(g, pid, req):
+        if req["kind"] == "nominate" and pid == evil_nominator:
+            return {"target": virgin}
+        if req["kind"] == "nominate":
+            return {"target": None}
+        return {"vote": False}  # nobody votes -> virgin survives the vote too
+
+    asyncio.run(run_nominations(game, ScriptedDayAgent(script)))
+    assert game.player(evil_nominator).alive is True   # not executed
+    assert game.player(virgin).used_oneshot.get("virgin") is True  # ability still consumed
+
+
+def test_slayer_kills_demon_and_wins() -> None:
+    board = [
+        "slayer", "washerwoman", "investigator", "chef", "empath", "monk", "mayor",
+        "poisoner", "spy",
+        "imp",
+    ]
+    game = _all_alive_game(board=board)
+    slayer, imp = _seat_of(game, "slayer"), _seat_of(game, "imp")
+
+    def script(g, pid, req):
+        if req["kind"] == "slayer" and pid == slayer:
+            return {"target": imp}
+        return {"target": None, "vote": False, "text": ""}
+
+    asyncio.run(run_day(game, ScriptedDayAgent(script)))
+    assert game.player(imp).alive is False
+    assert game.state.winner == ALIGNMENT_GOOD
+
+
+def test_poisoned_slayer_shot_does_nothing() -> None:
+    board = [
+        "slayer", "washerwoman", "investigator", "chef", "empath", "monk", "mayor",
+        "poisoner", "spy",
+        "imp",
+    ]
+    game = _all_alive_game(board=board)
+    slayer, imp = _seat_of(game, "slayer"), _seat_of(game, "imp")
+    game.player(slayer).poisoned = True
+
+    def script(g, pid, req):
+        if req["kind"] == "slayer" and pid == slayer:
+            return {"target": imp}
+        return {"target": None, "vote": False, "text": ""}
+
+    asyncio.run(run_day(game, ScriptedDayAgent(script)))
+    assert game.player(imp).alive is True
+    assert game.state.winner is None
+
+
+def test_execution_of_saint_loses_for_good() -> None:
+    board = [
+        "washerwoman", "librarian", "investigator", "chef", "empath",  # 5 TF
+        "saint", "recluse",                                           # 2 OUT
+        "poisoner", "baron",                                          # 2 MIN
+        "imp",
+    ]
+    game = _all_alive_game(board=board)
+    saint = _seat_of(game, "saint")
+    game.state.on_the_block = saint
+    game.state.on_the_block_tally = 5
+    resolve_execution(game)
+    assert game.player(saint).alive is False
+    assert game.state.winner == ALIGNMENT_EVIL
+
+
+def test_execution_of_demon_wins_for_good() -> None:
+    game = _all_alive_game()
+    imp = _seat_of(game, "imp")
+    game.state.on_the_block = imp
+    game.state.on_the_block_tally = 5
+    resolve_execution(game)
+    assert game.state.winner == ALIGNMENT_GOOD
+
+
+def test_mayor_wins_at_three_with_no_execution() -> None:
+    game = _all_alive_game()
+    mayor = _seat_of(game, "mayor")
+    imp = _seat_of(game, "imp")
+    keep = {mayor, imp, _seat_of(game, "poisoner")}
+    for p in game.state.players:
+        if p.player_id not in keep:
+            p.alive = False
+    game.state.on_the_block = None
+    resolve_execution(game)
+    assert game.state.winner == ALIGNMENT_GOOD
+
+
+def test_dawn_announces_night_death() -> None:
+    game = BotcGame(SEATS_10, force_characters=VOTE_BOARD)
+    victim = _seat_of(game, "chef")
+    game.state.night_number = 1
+    game.record_death(victim, cause="demon")
+    open_day(game)
+    assert game.player(victim).is_ghost is True
+    assert any(e["kind"] == "dawn" and "dead" in e["text"] for e in game.state.public_log)
+
+
+def test_whispers_are_private_to_participants() -> None:
+    game = _all_alive_game()
+    a, b, c = 0, 1, 2
+
+    def script(g, pid, req):
+        if req["kind"] == "whisper_request":
+            if pid == a:
+                return {"target": b}
+            if pid == b:
+                return {"target": a}
+            return {"target": None}
+        if req["kind"] == "whisper_line":
+            return {"text": f"secret from {pid}"}
+        return {"text": ""}
+
+    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script), round_idx=0))
+    assert len(game.state.whisper_log) == 1
+    thread = game.state.whisper_log[0]
+    assert set(thread["participants"]) == {a, b} and len(thread["lines"]) == 4
+    # The whisper appears for participants only.
+    assert game.build_day_observation(a)["my_whispers"]
+    assert game.build_day_observation(b)["my_whispers"]
+    assert game.build_day_observation(c)["my_whispers"] == []
+
+
+def test_whisper_forms_capped_group_huddle() -> None:
+    game = _all_alive_game()
+    a, b, c, d = 0, 1, 2, 3
+
+    # a hosts: a wants b and c; b and c want a (mutual) -> 3-way {a,b,c}.
+    # d wants a too, but the cap is 3 and the huddle is full -> d stays out.
+    wants = {a: [b, c], b: [a], c: [a], d: [a]}
+
+    def script(g, pid, req):
+        if req["kind"] == "whisper_request":
+            return {"targets": wants.get(pid, [])}
+        if req["kind"] == "whisper_line":
+            return {"text": f"from {pid}"}
+        return {"text": ""}
+
+    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script), round_idx=0, max_group_size=3))
+    assert len(game.state.whisper_log) == 1
+    group = game.state.whisper_log[0]["participants"]
+    assert set(group) == {a, b, c} and len(group) <= 3
+    assert d not in group
+    # Each of the three participants spoke once per pass (2 passes) -> 6 lines.
+    assert len(game.state.whisper_log[0]["lines"]) == 6
+    assert game.build_day_observation(d)["my_whispers"] == []
+
+
+def test_non_mutual_whisper_request_forms_no_group() -> None:
+    game = _all_alive_game()
+    # a wants b, but b wants nobody -> no consent -> no huddle.
+    def script(g, pid, req):
+        if req["kind"] == "whisper_request":
+            return {"targets": [1]} if pid == 0 else {"targets": []}
+        return {"text": "x"}
+
+    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script), round_idx=0))
+    assert game.state.whisper_log == []
+
+
+def test_run_day_executes_voted_player() -> None:
+    game = BotcGame(SEATS_10, force_characters=VOTE_BOARD)
+    # Everyone nominates seat 0 won't work (one nominee/day); have one nominator, everyone votes yes.
+    target = _seat_of(game, "poisoner")
+    nominator = _seat_of(game, "washerwoman")
+
+    def script(g, pid, req):
+        kind = req["kind"]
+        if kind == "nominate":
+            return {"target": target} if pid == nominator else {"target": None}
+        if kind == "vote":
+            return {"vote": True}
+        return {"target": None, "text": ""}
+
+    asyncio.run(run_day(game, ScriptedDayAgent(script)))
+    assert game.player(target).alive is False
+    assert any(e["player_id"] == target for e in game.state.executions_history)
+
+
+# --------------------------------------------------------------------------
+# Milestone 4 — centralized win-condition checklist (incl. Scarlet Woman)
+# --------------------------------------------------------------------------
+SW_BOARD = [
+    "washerwoman", "librarian", "investigator", "chef", "empath", "monk", "soldier",  # 7 TF
+    "scarletwoman", "poisoner",                                                       # 2 MIN
+    "imp",                                                                             # demon
+]
+
+
+def test_win_reason_is_recorded() -> None:
+    game = BotcGame(SEATS_10, force_characters=VOTE_BOARD)
+    imp = _seat_of(game, "imp")
+    game.player(imp).alive = False
+    assert game.evaluate_win() == ALIGNMENT_GOOD
+    assert game.state.win_reason == "demon_dead"
+
+
+def test_demon_death_beats_parity_in_precedence() -> None:
+    # 3 alive incl. demon; executing the demon -> Good (demon dead), not Evil (parity).
+    game = BotcGame(SEATS_10, force_characters=VOTE_BOARD)
+    imp = _seat_of(game, "imp")
+    keep = {imp, _seat_of(game, "chef"), _seat_of(game, "empath")}
+    for p in game.state.players:
+        if p.player_id not in keep:
+            p.alive = False
+    game.record_death(imp, cause="execution")
+    assert game.evaluate_win() == ALIGNMENT_GOOD
+    assert game.state.win_reason == "demon_dead"
+
+
+def test_scarlet_woman_catches_on_demon_execution() -> None:
+    game = BotcGame(SEATS_10, force_characters=SW_BOARD)  # 10 alive
+    imp = _seat_of(game, "imp")
+    sw = _seat_of(game, "scarletwoman")
+    game.record_death(imp, cause="execution")
+    # SW becomes the Demon; the game is NOT over.
+    assert game.player(sw).team == TEAM_DEMON
+    assert game.player(sw).character == "imp"
+    assert game.demon_seat() == sw
+    assert game.evaluate_win() is None and game.state.game_over is False
+
+
+def test_scarlet_woman_catches_on_slayer_kill() -> None:
+    board = [
+        "slayer", "washerwoman", "investigator", "chef", "empath", "monk", "soldier",
+        "scarletwoman", "poisoner",
+        "imp",
+    ]
+    game = BotcGame(SEATS_10, force_characters=board)
+    game.state.day_number = 1
+    game.reset_for_new_day()
+    slayer, imp, sw = _seat_of(game, "slayer"), _seat_of(game, "imp"), _seat_of(game, "scarletwoman")
+
+    def script(g, pid, req):
+        if req["kind"] == "slayer" and pid == slayer:
+            return {"target": imp}
+        return {"target": None, "vote": False, "text": ""}
+
+    asyncio.run(run_day(game, ScriptedDayAgent(script)))
+    assert game.player(sw).team == TEAM_DEMON  # caught
+    assert game.state.winner is None           # game continues
+
+
+def test_scarlet_woman_no_catch_below_five_alive() -> None:
+    game = BotcGame(SEATS_10, force_characters=SW_BOARD)
+    imp = _seat_of(game, "imp")
+    sw = _seat_of(game, "scarletwoman")
+    # Reduce to exactly 4 alive (incl. demon + SW) so the catch threshold fails.
+    keep = {imp, sw, _seat_of(game, "chef"), _seat_of(game, "empath")}
+    for p in game.state.players:
+        if p.player_id not in keep:
+            p.alive = False
+    game.record_death(imp, cause="execution")  # 4 alive before death -> no catch
+    assert game.player(sw).team == TEAM_MINION
+    assert game.evaluate_win() == ALIGNMENT_GOOD
+
+
+def test_poisoned_scarlet_woman_does_not_catch() -> None:
+    game = BotcGame(SEATS_10, force_characters=SW_BOARD)
+    imp = _seat_of(game, "imp")
+    sw = _seat_of(game, "scarletwoman")
+    game.player(sw).poisoned = True
+    game.record_death(imp, cause="execution")
+    assert game.player(sw).team == TEAM_MINION
+    assert game.evaluate_win() == ALIGNMENT_GOOD
+
+
+def test_saint_precedence_locks_evil_win() -> None:
+    board = [
+        "washerwoman", "librarian", "investigator", "chef", "empath",
+        "saint", "recluse",
+        "poisoner", "baron",
+        "imp",
+    ]
+    game = BotcGame(SEATS_10, force_characters=board)
+    game.state.day_number = 1
+    game.reset_for_new_day()
+    saint = _seat_of(game, "saint")
+    game.state.on_the_block = saint
+    game.state.on_the_block_tally = 5
+    resolve_execution(game)
+    assert game.state.winner == ALIGNMENT_EVIL and game.state.win_reason == "saint_executed"
+    # A later evaluate_win cannot overturn the locked result.
+    assert game.evaluate_win() == ALIGNMENT_EVIL
+
+
+# --------------------------------------------------------------------------
+# Full-game orchestrator (headless, deterministic Auto agents)
+# --------------------------------------------------------------------------
+def test_run_botc_game_reaches_a_decided_winner() -> None:
+    game = BotcGame(SEATS_10)
+    summary = asyncio.run(run_botc_game(game))
+    assert game.state.game_over is True
+    assert summary["winner"] in (ALIGNMENT_GOOD, ALIGNMENT_EVIL)
+    assert summary["win_reason"]
+    # Once the game is over, the public summary reveals true characters/teams.
+    assert all("character" in p and "team" in p for p in summary["players"])
+
+
+def test_run_botc_game_streams_events_to_callbacks() -> None:
+    game = BotcGame(SEATS_10, force_characters=BARON_DRUNK_BOARD)
+    seen = {"info": 0, "public": 0}
+    asyncio.run(run_botc_game(
+        game,
+        on_info=lambda e: seen.__setitem__("info", seen["info"] + 1),
+        on_public=lambda e: seen.__setitem__("public", seen["public"] + 1),
+    ))
+    assert seen["info"] > 0   # night info was delivered (minion/demon info at least)
+    assert seen["public"] > 0  # day announcements/discussion were emitted
+
+
+def test_llm_agent_crashes_on_model_failure_no_fallback() -> None:
+    """A model outage must propagate and crash the game — never a heuristic in disguise."""
+    from app import avalon, botc_agents
+    orig = avalon.call_model_json
+
+    async def _boom(*a, **k):
+        raise RuntimeError("simulated model outage")
+
+    avalon.call_model_json = _boom
+    try:
+        game = BotcGame(SEATS_10, force_characters=INFO_BOARD)  # Poisoner acts night 1
+        raised = False
+        try:
+            asyncio.run(run_first_night(game, botc_agents.LLMNightAgent()))
+        except RuntimeError as exc:
+            raised = "simulated model outage" in str(exc)
+        assert raised, "LLM failure must crash, not fall back to a deterministic pick"
+    finally:
+        avalon.call_model_json = orig
+
+
+def test_llm_agent_crashes_on_illegal_target() -> None:
+    """A valid JSON reply naming an illegal seat must raise, not be silently coerced."""
+    from app import avalon, botc, botc_agents
+    orig = avalon.call_model_json
+
+    async def _illegal(*a, **k):
+        return {"targets": [999], "reason": "out of range"}
+
+    avalon.call_model_json = _illegal
+    try:
+        game = BotcGame(SEATS_10, force_characters=INFO_BOARD)
+        crashed = False
+        try:
+            asyncio.run(run_first_night(game, botc_agents.LLMNightAgent()))
+        except botc.BotcAgentError:
+            crashed = True
+        assert crashed, "an illegal target must raise BotcAgentError, not be masked as a legal pick"
+    finally:
+        avalon.call_model_json = orig
+
+
+def test_public_summary_hides_roles_until_game_over() -> None:
+    game = BotcGame(SEATS_10)
+    live = public_summary(game)
+    assert live["game_over"] is False
+    assert all("character" not in p for p in live["players"])  # hidden mid-game
+    # Short identity fields are always present.
+    assert all("player_id" in p and "seat_index" in p for p in live["players"])
+
+
+if __name__ == "__main__":
+    test_default_distribution_10()
+    test_every_player_count_setup_is_legal()
+    test_baron_modifies_outsider_count()
+    test_drunk_believes_a_townsfolk_and_hides_truth()
+    test_evil_team_knows_each_other_and_demon_gets_bluffs()
+    test_fortune_teller_red_herring_is_a_good_player()
+    test_first_night_order_is_correct()
+    test_other_night_order_monk_before_imp_before_empath()
+    test_win_good_when_demon_dead()
+    test_win_evil_when_two_alive()
+    test_illegal_forced_setup_rejected()
+    print("ok")
