@@ -257,6 +257,12 @@ async def tts_voices() -> JSONResponse:
     return JSONResponse({"haveKey": bool(_eleven_key()), "libraryCount": len(m),
                          "byModel": by_model, "matched": matched})
 
+# Local (Ollama) seats -- eight seats, one shared model. No LOGO entry on purpose:
+# there is no Qwen logo file, and the client already degrades a missing logo to a
+# text badge, which is honest. Drop app/logos/qwen.png in and add a LOGO entry if
+# you want art. Distinct COLORs keep the seats visually separable.
+ROSTER_ALIAS.update({"Qwen 9B #1": "Q1", "Qwen 9B #2": "Q2", "Qwen 9B #3": "Q3", "Qwen 9B #4": "Q4", "Qwen 9B #5": "Q5", "Qwen 9B #6": "Q6", "Qwen 9B #7": "Q7", "Qwen 9B #8": "Q8"})
+
 # 11 AIs by default; Trouble Brewing supports 5..15 seats.
 DEFAULT_SEATS: List[str] = ["GPT-5.6 Sol", "GPT-5.6 Terra", "Claude Sonnet 5",
                             "Claude Opus 5", "Claude Fable 5", "Gemini 3.6 Flash",
@@ -601,6 +607,13 @@ async def _reflect_seats(game: "botc.BotcGame", seats: List[int], *, note: str =
     since it last did (see ``reflect_due``) — so we don't re-author a dozen grimoires for
     a single new nomination line.  ``force`` / an out-of-band ``context`` overrides this."""
     always = force or bool(context)
+    if os.environ.get('BOTC_SKIP_REFLECT', '').strip() not in ('', '0', 'false', 'False'):
+        # Local-model escape hatch. The grimoire is the single most expensive call in
+        # the game; skipping it costs cross-day memory (seats reason from the live day
+        # log only) and buys back roughly half the wall-clock.
+        emit('reflect_skip', count=len(seats),
+             names=[game.player(s).name for s in seats])
+        return
     due = [s for s in seats if always or botc_agents.reflect_due(game, s)]
     skipped = [s for s in seats if s not in due]
     if skipped:
@@ -1099,8 +1112,8 @@ MAX_TALK_MSGS = 6          # hard cap per private conversation (seats usually di
 # OpenRouter client has no timeout of its own, so one stalled provider call would
 # otherwise freeze the whole phase forever.  Fast turns (picks/talks) get a tight
 # ceiling; reflects can be legitimately slow (reasoning models + JSON retries).
-_TALK_CALL_TIMEOUT = 90.0
-_REFLECT_CALL_TIMEOUT = 240.0
+_TALK_CALL_TIMEOUT = float(os.environ.get('BOTC_TALK_TIMEOUT', '90'))
+_REFLECT_CALL_TIMEOUT = float(os.environ.get('BOTC_REFLECT_TIMEOUT', '240'))
 
 
 
@@ -2743,10 +2756,10 @@ bluffbarEl.addEventListener('click',e=>{ const b=e.target.closest('[data-bluff]'
   pickRole('Set demon bluff '+(i+1),
     cid=>{ const arr=bluffs.slice(); arr[i]=cid; op({op:'set_bluffs',bluffs:arr.filter(Boolean)}); },
     r=> r.team==='minion' || r.team==='demon' || inPlay.has(r.id) || taken.has(r.id)); });
-const MODELS=['GPT-5.6 Sol','GPT-5.6 Terra','Claude Sonnet 5','Claude Opus 5','Claude Fable 5','Gemini 3.6 Flash','Gemini 3.1 Pro (Preview)','DeepSeek V4 Pro','Kimi K3','Muse Spark 1.1','GLM 5.2','Grok 4.5'];
+const MODELS=['Qwen 9B #1','Qwen 9B #2','Qwen 9B #3','Qwen 9B #4','Qwen 9B #5','Qwen 9B #6','Qwen 9B #7','Qwen 9B #8','GPT-5.6 Sol','GPT-5.6 Terra','Claude Sonnet 5','Claude Opus 5','Claude Fable 5','Gemini 3.6 Flash','Gemini 3.1 Pro (Preview)','DeepSeek V4 Pro','Kimi K3','Muse Spark 1.1','GLM 5.2','Grok 4.5'];
 // Default: 8-player mode with the strongest models (Artificial Analysis Intelligence
 // Index, Jul 2026). The ST can change seats/count with the seat manager (key 1).
-let seatSetup=['Claude Fable 5','GPT-5.6 Sol','Kimi K3','Claude Opus 5','GPT-5.6 Terra','Grok 4.5','Gemini 3.1 Pro (Preview)','GLM 5.2'];
+let seatSetup=['Qwen 9B #1','Qwen 9B #2','Qwen 9B #3','Qwen 9B #4','Qwen 9B #5','Qwen 9B #6','Qwen 9B #7','Qwen 9B #8'];
 const DIST={5:[3,0,1,1],6:[3,1,1,1],7:[5,0,1,1],8:[5,1,1,1],9:[5,2,1,1],10:[7,0,2,1],11:[7,1,2,1],12:[7,2,2,1],13:[9,0,3,1],14:[9,1,3,1],15:[9,2,3,1]};
 const TEAMS=['townsfolk','outsider','minion','demon'];
 const TCOL={townsfolk:'#6ba0e0',outsider:'#3fd6bf',minion:'#e2761d',demon:'#e8604f'};
@@ -2754,13 +2767,13 @@ const TCOL={townsfolk:'#6ba0e0',outsider:'#3fd6bf',minion:'#e2761d',demon:'#e860
 const TXTCOL={townsfolk:'#204a80',outsider:'#0b6151',minion:'#8a430a',demon:'#961c11'};
 // Short aliases — mirrors ROSTER_ALIAS in botc_server.py. Used where the full product names are
 // too long to be readable, e.g. the nomination bar.
-const ALIAS={'GPT-5.6 Sol':'Sol','GPT-5.6 Terra':'Terra','Claude Sonnet 5':'Sonnet','Claude Opus 5':'Opus',
+const ALIAS={'Qwen 9B #1':'Q1','Qwen 9B #2':'Q2','Qwen 9B #3':'Q3','Qwen 9B #4':'Q4','Qwen 9B #5':'Q5','Qwen 9B #6':'Q6','Qwen 9B #7':'Q7','Qwen 9B #8':'Q8','GPT-5.6 Sol':'Sol','GPT-5.6 Terra':'Terra','Claude Sonnet 5':'Sonnet','Claude Opus 5':'Opus',
   'Claude Fable 5':'Fable','Gemini 3.6 Flash':'Flash','Gemini 3.1 Pro (Preview)':'Pro','DeepSeek V4 Pro':'DeepSeek',
   'Kimi K3':'Kimi','Muse Spark 1.1':'Spark','GLM 5.2':'GLM','Grok 4.5':'Grok'};
 const aliasOf=nm=>ALIAS[nm]||nm||'?';
 const LOGO={'GPT-5.6 Sol':'gpt','GPT-5.6 Terra':'gpt','Claude Sonnet 5':'claude','Claude Opus 5':'claude','Claude Fable 5':'claude','Gemini 3.6 Flash':'gemini','Gemini 3.1 Pro (Preview)':'gemini','DeepSeek V4 Pro':'deepseek','Kimi K3':'kimi','GLM 5.2':'glm','Grok 4.5':'grok','Muse Spark 1.1':'llama'};
 // Per-model accent colours (brand-tuned).
-const COLOR={'GPT-5.6 Sol':'#ffffff','GPT-5.6 Terra':'#ffd23b','Claude Sonnet 5':'#b5651d','Claude Opus 5':'#ff6200','Claude Fable 5':'#ef6a4d','Gemini 3.6 Flash':'#4285F4','Gemini 3.1 Pro (Preview)':'#111d52','DeepSeek V4 Pro':'#adefff','Kimi K3':'#37c24a','GLM 5.2':'#6d2342','Grok 4.5':'#000000','Muse Spark 1.1':'#e93ae9'};
+const COLOR={'Qwen 9B #1':'#6b4de6','Qwen 9B #2':'#2f9e6e','Qwen 9B #3':'#d1495b','Qwen 9B #4':'#1f77b4','Qwen 9B #5':'#e08a1e','Qwen 9B #6':'#8d6e63','Qwen 9B #7':'#4a4e69','Qwen 9B #8':'#c94f9e','GPT-5.6 Sol':'#ffffff','GPT-5.6 Terra':'#ffd23b','Claude Sonnet 5':'#b5651d','Claude Opus 5':'#ff6200','Claude Fable 5':'#ef6a4d','Gemini 3.6 Flash':'#4285F4','Gemini 3.1 Pro (Preview)':'#111d52','DeepSeek V4 Pro':'#adefff','Kimi K3':'#37c24a','GLM 5.2':'#6d2342','Grok 4.5':'#000000','Muse Spark 1.1':'#e93ae9'};
 const colorOf=m=>COLOR[m]||'#7a5a3a';
 // CSS filter applied to specific provider logos (e.g. render the Claude mark near-white).
 const LOGOFILTER={claude:'saturate(0.68) brightness(1.24)', glm:'brightness(0)'};

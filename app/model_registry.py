@@ -26,6 +26,8 @@ rather than derived from one another.
 
 from __future__ import annotations
 
+import os
+
 DEFAULT_AGENT_MODELS = {
     # --- Current official roster (aliases used by the BOTC arena) ---
     "Sol": "openai/gpt-5.6-sol",
@@ -92,3 +94,29 @@ GEMINI_AGENT_NAMES = {
     "Flash",
     "Pro",
 }
+
+
+# ---------------------------------------------------------------------------
+# Local models (Ollama)
+# ---------------------------------------------------------------------------
+# Eight seats, all pointing at the SAME local model. Duplicating one model is
+# what makes local play viable on modest hardware: the weights load once and
+# stay resident, instead of Ollama swapping a different 5GB file per turn.
+#
+# Behavioural variation between these seats comes only from role, private
+# information, and sampling temperature -- not from model identity. Keep the
+# temperature up or eight identical seats converge on identical phrasing and
+# the bluffs become trivial to spot.
+OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1")
+LOCAL_MODEL_ID = os.environ.get("BOTC_LOCAL_MODEL", "qwen3.5:9b")
+
+# Generous: a belief grimoire on CPU can legitimately run past ten minutes, and
+# the SDK default (600s) would abort a call that was going to succeed.
+LOCAL_TIMEOUT = float(os.environ.get("BOTC_LOCAL_TIMEOUT", "1800"))
+
+LOCAL_AGENT_NAMES = {f"Q{i}" for i in range(1, 9)}
+LOCAL_MODEL_BY_ALIAS = {a: LOCAL_MODEL_ID for a in sorted(LOCAL_AGENT_NAMES)}
+
+# Registered here too so DEFAULT_AGENT_MODELS[alias] resolves for local seats.
+DEFAULT_AGENT_MODELS.update(LOCAL_MODEL_BY_ALIAS)
+AGENT_NAMES = list(DEFAULT_AGENT_MODELS.keys())

@@ -15,6 +15,7 @@ is exactly what the identity scaffolding in ``build_observation`` exposes.
 from __future__ import annotations
 
 import json
+import os
 from typing import Any, Dict, List
 
 from . import avalon, botc
@@ -385,7 +386,11 @@ def _belief_budget(game: "botc.BotcGame") -> int:
     reasoning, truncating the JSON mid-grimoire so the strict schema fails and retries
     burn out).  Generous headroom is free: the ceiling only costs the tokens actually
     generated, so non-reasoning models still finish in ~700."""
-    return 3000 + 200 * len(game.living_ids())
+    # Env-tunable because this is the most expensive call in the game and a local
+    # model generates it at single-digit tokens/sec -- 5.4k tokens is ~18 minutes.
+    base = int(os.environ.get('BOTC_BELIEF_BASE', '3000'))
+    per_seat = int(os.environ.get('BOTC_BELIEF_PER_SEAT', '200'))
+    return base + per_seat * len(game.living_ids())
 
 
 def _beliefs_readonly(game: "botc.BotcGame", seat: int) -> str:

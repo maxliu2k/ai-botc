@@ -103,6 +103,52 @@ print('missing:', ' '.join(missing) if missing else 'none')
 "
 ```
 
+## Running local models (Ollama)
+
+Eight seats are pre-wired to a single local model. Duplicating one model rather
+than running eight different ones is deliberate: the weights load once and stay
+resident, instead of Ollama swapping a different multi-GB file between every
+turn.
+
+```bash
+ollama pull qwen3.5:9b
+ollama serve
+```
+
+Then deal the default lineup -- seats `Qwen 9B #1` through `#8` are already the
+default `seatSetup`, so pressing **5** deals them.
+
+Verify the tag against `ollama list`; override with `BOTC_LOCAL_MODEL` if the
+registry names it differently.
+
+### Environment variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BOTC_LOCAL_MODEL` | `qwen3.5:9b` | Model all eight local seats use |
+| `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | Ollama's OpenAI-compatible endpoint |
+| `BOTC_LOCAL_TIMEOUT` | `1800` | Per-call timeout, seconds |
+| `BOTC_TALK_TIMEOUT` | `90` | Private-talk / discussion call timeout |
+| `BOTC_REFLECT_TIMEOUT` | `240` | Belief-grimoire call timeout |
+| `BOTC_BELIEF_BASE` / `BOTC_BELIEF_PER_SEAT` | `3000` / `200` | Grimoire token ceiling |
+| `BOTC_SKIP_REFLECT` | unset | Set to `1` to disable grimoires entirely |
+
+**The defaults are tuned for cloud models and will not work locally.** A
+grimoire at a full table is ~5,400 tokens; at the single-digit tokens/sec a CPU
+gets from a 9B, that is roughly 18 minutes against a 240-second timeout, so
+every reflect times out and seats play with permanently empty memory. Raise the
+timeouts, or turn reflects off:
+
+```bash
+BOTC_SKIP_REFLECT=1 BOTC_TALK_TIMEOUT=600 BOTC_REFLECT_TIMEOUT=1800 OLLAMA_KEEP_ALIVE=-1 OLLAMA_NUM_PARALLEL=1 uvicorn app.botc_server:app --port 8010
+```
+
+Expect a day cycle in tens of minutes with reflects off, and several hours with
+them on. This is an overnight-batch setup, not something to watch live.
+
+Local seats render a text badge instead of a logo -- there is no Qwen logo file.
+Drop one at `app/logos/qwen.png` and add a `LOGO` entry if you want art.
+
 ## Layout
 
 ```
