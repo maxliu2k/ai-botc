@@ -2784,7 +2784,7 @@ const isTinted=m=>Object.prototype.hasOwnProperty.call(INK,m);
 const tintCss=(lg,m)=>`background-color:${INK[m]};-webkit-mask:url(/logos/${lg}.png) center/contain no-repeat;mask:url(/logos/${lg}.png) center/contain no-repeat`;
 const LOGOFILTER={claude:'saturate(0.68) brightness(1.24)', glm:'brightness(0)'};
 // Nametag text colour — usually the model colour, but overridden where that colour is unreadable on the dark panel.
-const LABELCOL={'Grok 4.5':'#ffffff','Gemini 3.1 Pro (Preview)':'#6f8ae0','GLM 5.2':'#c46a86'};
+const LABELCOL={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c','Grok 4.5':'#ffffff','Gemini 3.1 Pro (Preview)':'#6f8ae0','GLM 5.2':'#c46a86'};
 const labelColorOf=m=>LABELCOL[m]||colorOf(m);
 // Symmetrical idle ornament for the town-square centre (concentric circles + diamonds).
 let seats={}, grimoire=null, refData=null, reminderTokens=[], bluffs=[], redHerring=null, tokensAvail=[], lastPhase={phase:''};
