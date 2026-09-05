@@ -121,7 +121,7 @@ registry names it differently.
 ### The rainbow table
 
 Seats are named for colours, so the models address each other as "Blue" or
-"Violet" rather than by a model name that is identical for all eight. Each
+"Magenta" rather than by a model name that is identical for all eight. Each
 carries a distinct persona -- with the same weights, the same prompt and the
 same temperature, eight seats otherwise converge on near-identical phrasing and
 every bluff reads the same. The persona is the only thing making them play like
@@ -135,8 +135,8 @@ different people.
 | `Green` | #3aad4e | Steady and evidence-driven |
 | `Cyan` | #17aebc | Precise and a little cold |
 | `Blue` | #3070d4 | Calm and organised |
-| `Indigo` | #5f4dd8 | Quiet and watchful |
-| `Violet` | #9c4bcc | Contrarian and provocative |
+| `Purple` | #8b3fd4 | Quiet and watchful |
+| `Magenta` | #d6339c | Contrarian and provocative |
 
 Personas describe *how* a seat argues, never what it knows and never its
 alignment -- the game deals that. A persona that leaked team information would

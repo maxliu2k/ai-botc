@@ -104,7 +104,7 @@ GEMINI_AGENT_NAMES = {
 # resident instead of Ollama swapping a multi-GB file between every turn.
 #
 # The seats are named for colours, so models address each other as "Blue" or
-# "Violet" rather than by a model name that is identical for all eight. Each
+# "Magenta" rather than by a model name that is identical for all eight. Each
 # carries a distinct persona: with the same weights, the same prompt, and the
 # same temperature, eight seats converge on near-identical phrasing and their
 # bluffs become trivially spottable. The persona is the only thing making them
@@ -159,13 +159,13 @@ LOCAL_IDENTITIES: Dict[str, Dict[str, str]] = {
         "personality": "You are calm and organised. You summarise the table's state, keep track "
                        "of who has not spoken, and try to structure the day.",
     },
-    "Indigo": {
-        "color": "#5f4dd8",
+    "Purple": {
+        "color": "#8b3fd4",
         "personality": "You are quiet and watchful. You speak rarely and briefly, but when you "
                        "do you commit hard to a read and defend it.",
     },
-    "Violet": {
-        "color": "#9c4bcc",
+    "Magenta": {
+        "color": "#d6339c",
         "personality": "You are contrarian and provocative. You argue the unpopular position to "
                        "see who folds under pressure, and you distrust easy consensus.",
     },
