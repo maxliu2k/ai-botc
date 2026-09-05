@@ -1917,8 +1917,6 @@ _INDEX_HTML = r"""<!doctype html>
     .seat.speaking::before{ animation:none; opacity:.85; transform:translate(-50%,-50%) scale(1); }
   }
   .avatar .logo{ position:absolute; top:14%; left:14%; width:72%; height:72%; object-fit:contain; }
-  .avatar .logo.tint{ background-repeat:no-repeat; }
-  .clogo .ctint{ width:100%; height:100%; }
   .avatar .alt{ display:flex; width:100%; height:100%; align-items:center; justify-content:center; color:var(--gold); font:600 16px var(--serif); letter-spacing:.5px; }
   #square:not(.dealt) .seat[data-empty]{ cursor:pointer; } #square:not(.dealt) .seat[data-empty]:hover .avatar{ box-shadow:0 0 0 3px var(--gold), 0 4px 16px rgba(0,0,0,.75); }
   .token{ position:absolute; top:0; left:0; z-index:2; width:calc(74px*var(--sc,1)); height:calc(74px*var(--sc,1)); border-radius:50%; display:flex; align-items:center; justify-content:center;
@@ -2773,18 +2771,12 @@ const ALIAS={'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cy
 const aliasOf=nm=>ALIAS[nm]||nm||'?';
 const LOGO={'Red':'qwen','Orange':'qwen','Yellow':'qwen','Green':'qwen','Cyan':'qwen','Blue':'qwen','Purple':'qwen','Magenta':'qwen','GPT-5.6 Sol':'gpt','GPT-5.6 Terra':'gpt','Claude Sonnet 5':'claude','Claude Opus 5':'claude','Claude Fable 5':'claude','Gemini 3.6 Flash':'gemini','Gemini 3.1 Pro (Preview)':'gemini','DeepSeek V4 Pro':'deepseek','Kimi K3':'kimi','GLM 5.2':'glm','Grok 4.5':'grok','Muse Spark 1.1':'llama'};
 // Per-model accent colours (brand-tuned).
-const COLOR={'Red':'#501a26','Orange':'#533117','Yellow':'#4f4616','Green':'#1d3f27','Cyan':'#123f48','Blue':'#1a2d4f','Purple':'#351e4f','Magenta':'#4b1a3e','GPT-5.6 Sol':'#ffffff','GPT-5.6 Terra':'#ffd23b','Claude Sonnet 5':'#b5651d','Claude Opus 5':'#ff6200','Claude Fable 5':'#ef6a4d','Gemini 3.6 Flash':'#4285F4','Gemini 3.1 Pro (Preview)':'#111d52','DeepSeek V4 Pro':'#adefff','Kimi K3':'#37c24a','GLM 5.2':'#6d2342','Grok 4.5':'#000000','Muse Spark 1.1':'#e93ae9'};
+const COLOR={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c','GPT-5.6 Sol':'#ffffff','GPT-5.6 Terra':'#ffd23b','Claude Sonnet 5':'#b5651d','Claude Opus 5':'#ff6200','Claude Fable 5':'#ef6a4d','Gemini 3.6 Flash':'#4285F4','Gemini 3.1 Pro (Preview)':'#111d52','DeepSeek V4 Pro':'#adefff','Kimi K3':'#37c24a','GLM 5.2':'#6d2342','Grok 4.5':'#000000','Muse Spark 1.1':'#e93ae9'};
 const colorOf=m=>COLOR[m]||'#7a5a3a';
 // CSS filter applied to specific provider logos (e.g. render the Claude mark near-white).
-// Local seats all share one logo file, so a per-logo CSS filter cannot tell them
-// apart. Paint the mark itself in the seat's colour instead: a CSS mask uses the
-// image's alpha as a stencil, so this works whatever colours qwen.png contains.
-const INK={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c'};
-const isTinted=m=>Object.prototype.hasOwnProperty.call(INK,m);
-const tintCss=(lg,m)=>`background-color:${INK[m]};-webkit-mask:url(/logos/${lg}.png) center/contain no-repeat;mask:url(/logos/${lg}.png) center/contain no-repeat`;
 const LOGOFILTER={claude:'saturate(0.68) brightness(1.24)', glm:'brightness(0)'};
 // Nametag text colour — usually the model colour, but overridden where that colour is unreadable on the dark panel.
-const LABELCOL={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c','Grok 4.5':'#ffffff','Gemini 3.1 Pro (Preview)':'#6f8ae0','GLM 5.2':'#c46a86'};
+const LABELCOL={'Grok 4.5':'#ffffff','Gemini 3.1 Pro (Preview)':'#6f8ae0','GLM 5.2':'#c46a86'};
 const labelColorOf=m=>LABELCOL[m]||colorOf(m);
 // Symmetrical idle ornament for the town-square centre (concentric circles + diamonds).
 let seats={}, grimoire=null, refData=null, reminderTokens=[], bluffs=[], redHerring=null, tokensAvail=[], lastPhase={phase:''};
@@ -3167,8 +3159,7 @@ function layoutCircle(){
         +rtokFace(c.token, c.character)+`</span>`;
     }).join('');
     const lg=LOGO[s.name], col=colorOf(s.name);
-    const logoImg=lg?(isTinted(s.name)?`<div class="logo tint" style="${tintCss(lg,s.name)}"></div>`
-                    :`<img class="logo" src="/logos/${lg}.png" alt=""${LOGOFILTER[lg]?` style="filter:${LOGOFILTER[lg]}"`:''} onerror="this.style.display='none'">`)
+    const logoImg=lg?`<img class="logo" src="/logos/${lg}.png" alt=""${LOGOFILTER[lg]?` style="filter:${LOGOFILTER[lg]}"`:''} onerror="this.style.display='none'">`
                     :`<span class="alt">${esc((s.name||'?').slice(0,4))}</span>`;
     const av=`<div class="avatar" style="background-color:${col}">${logoImg}</div>`;
     let tokClass, tokInner='';
@@ -4161,7 +4152,7 @@ function closeChat(){ const s=chatSeat; chatSeat=null; chatEl.classList.remove('
 function renderChat(){
   if(chatSeat==null) return; const s=seats[chatSeat]; if(!s) return;
   const lg=LOGO[s.name], col=colorOf(s.name);
-  chatHeadEl.innerHTML=`${lg?`<div class="clogo" style="background:${col}">${isTinted(s.name)?`<div class="ctint" style="${tintCss(lg,s.name)}"></div>`:`<img src="/logos/${lg}.png"${LOGOFILTER[lg]?` style="filter:${LOGOFILTER[lg]}"`:''}>`}</div>`:''}`
+  chatHeadEl.innerHTML=`${lg?`<div class="clogo" style="background:${col}"><img src="/logos/${lg}.png"${LOGOFILTER[lg]?` style="filter:${LOGOFILTER[lg]}"`:''}></div>`:''}`
     +`<div class="cnm"><b>${esc(s.name)}</b><span>${s.character?('Seat '+(chatSeat+1)+' &middot; '+esc(nameOf(s.character))):('Seat '+(chatSeat+1))}</span></div>`
     +`<button class="cclose" id="chatClose" title="Close">&times;</button>`;
   $('#chatClose').onclick=closeChat;

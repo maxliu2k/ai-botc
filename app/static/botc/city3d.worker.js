@@ -2551,47 +2551,6 @@ function buildBuildings(ctx) {
   }
 
   // ==========================================================================
-  // 5b. Rooftop smoke — thin grey plumes off a handful of roofs. One Points
-  //     system: puffs rise from their chimney, drift with a little wind, and
-  //     recycle. Subtle, always-on atmosphere (a living, breathing city).
-  // ==========================================================================
-  var smokeSrc = [];
-  for (i = 0; i < mains.length && smokeSrc.length < 10; i++) {
-    if (mains[i].h > 40 && rand() < 0.13) smokeSrc.push([mains[i].x, mains[i].h, mains[i].z]);
-  }
-  if (smokeSrc.length) {
-    var SMK_PER = 16, NSMK = smokeSrc.length * SMK_PER;
-    var smkPos = new Float32Array(NSMK * 3), smkAge = new Float32Array(NSMK),
-        smkLife = new Float32Array(NSMK), smkVX = new Float32Array(NSMK), smkVZ = new Float32Array(NSMK);
-    for (var sk = 0; sk < NSMK; sk++) {
-      var ssrc = smokeSrc[(sk / SMK_PER) | 0];
-      smkPos[sk*3]=ssrc[0]; smkPos[sk*3+1]=ssrc[1]; smkPos[sk*3+2]=ssrc[2];
-      smkLife[sk]=7+rand()*5; smkAge[sk]=rand()*smkLife[sk];
-      smkVX[sk]=(rand()-0.5)*7; smkVZ[sk]=(rand()-0.5)*7;
-    }
-    var smkC = makeCanvas(64,64), sgc = smkC.getContext('2d');
-    var sgr = sgc.createRadialGradient(32,32,0,32,32,32);
-    sgr.addColorStop(0,'rgba(150,150,156,0.5)'); sgr.addColorStop(0.6,'rgba(128,128,136,0.16)'); sgr.addColorStop(1,'rgba(128,128,136,0)');
-    sgc.fillStyle=sgr; sgc.fillRect(0,0,64,64);
-    var smkTex = new THREE_.CanvasTexture(smkC); smkTex.colorSpace = THREE_.SRGBColorSpace;
-    var smkGeo = new THREE_.BufferGeometry();
-    smkGeo.setAttribute('position', new THREE_.BufferAttribute(smkPos,3).setUsage(THREE_.DynamicDrawUsage));
-    var smkMat = new THREE_.PointsMaterial({size:38, map:smkTex, transparent:true, opacity:0.32, depthWrite:false, sizeAttenuation:true});
-    var smoke = new THREE_.Points(smkGeo, smkMat); smoke.frustumCulled=false; smoke.name='rooftopSmoke'; root.add(smoke);
-    ctx.updates.push(function(t, dt){
-      if(!(dt>0)||dt>0.5) dt=0.016;
-      for(var s=0;s<NSMK;s++){
-        smkAge[s]+=dt;
-        if(smkAge[s]>=smkLife[s]){ var sr=smokeSrc[(s/SMK_PER)|0];
-          smkPos[s*3]=sr[0]; smkPos[s*3+1]=sr[1]; smkPos[s*3+2]=sr[2]; smkAge[s]=0;
-          smkVX[s]=(Math.random()-0.5)*7; smkVZ[s]=(Math.random()-0.5)*7; continue; }
-        smkPos[s*3]+=smkVX[s]*dt; smkPos[s*3+1]+=(13+smkAge[s]*1.6)*dt; smkPos[s*3+2]+=smkVZ[s]*dt;
-      }
-      smkGeo.attributes.position.needsUpdate=true;
-    });
-  }
-
-  // ==========================================================================
   // 6. Day/night/dread response — one update fn, zero per-frame allocations.
   //    Windows: dim by day, bright at night; dread quietly turns lights out.
   //    Neon: faint by day, full at night.
@@ -4958,7 +4917,7 @@ function initCity3D() {
       if (n === 'carBeams') { o.castShadow = false; o.receiveShadow = false; return; }
       // Movers must not cast into a BAKED map (below) — a frozen car shadow reads as a
       // stain on the road. Their shadows were sub-pixel at this distance anyway.
-      if (n === 'cars' || n === 'boats' || n === 'rooftopSmoke' || n === 'ocean' || n === 'river') {
+      if (n === 'cars' || n === 'boats' || n === 'ocean' || n === 'river') {
         o.castShadow = false; o.receiveShadow = (n === 'ocean' || n === 'river'); return;
       }
       o.castShadow = true; o.receiveShadow = true;
@@ -5345,7 +5304,7 @@ self.onmessage = function (e) {
       no_lamps:     ['lampPoles','lampHeads','wetReflections'],
       no_sprawl:    ['outskirtsSprawl'],
       no_trees:     ['forestFoliage','parkFoliage','parkTrunks'],
-      no_roofstuff: ['roofAC','roofAntennas','roofTanks','rooftopSmoke']
+      no_roofstuff: ['roofAC','roofAntennas','roofTanks']
     };
     for (var k in sets) { vis(sets[k], false); out[k] = timeit(N); vis(sets[k], true); }
     out.recheck = timeit(N);
