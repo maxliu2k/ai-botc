@@ -18,7 +18,7 @@ import json
 import os
 from typing import Any, Dict, List
 
-from . import avalon, botc
+from . import avalon, botc, model_registry
 
 # --------------------------------------------------------------------------
 # Shared rules blurb (kept short — the observation carries the live state).
@@ -46,6 +46,19 @@ PRONOUN_NOTE = (
     "Fable, Opus, Sol, Grok, Flash and Sonnet are he/him. Use them for each other."
 )
 RULES = RULES + PROCEDURE + PRONOUN_NOTE
+
+
+def _persona(name: str) -> str:
+    """Per-seat manner, for local seats only.
+
+    The eight local seats share one model, one prompt and one temperature, so
+    without this they converge on near-identical phrasing and every bluff reads
+    the same. The persona says HOW a seat argues -- never what it knows and
+    never its alignment; leaking either would hand the table a free read."""
+    line = model_registry.local_personality(name)
+    if not line:
+        return ""
+    return "{}Your manner at the table: {}".format("\n\n", line)
 
 # How the seats should SOUND. Without this they narrate their own reasoning like a report
 # ("Based on the available information, I assess that...") instead of talking like someone
@@ -149,7 +162,7 @@ class LLMNightAgent(botc.NightAgent):
         p = game.player(player_id)
         obs = game.build_observation(player_id)
         brief = _ACTION_BRIEF.get(action, f"Resolve your night action ({action}).")
-        system = (f"{RULES}\n\nYou are {obs['self_name']}, playing the {obs['self_character_name']} "
+        system = (f"{RULES}{_persona(obs['self_name'])}\n\nYou are {obs['self_name']}, playing the {obs['self_character_name']} "
                   f"({obs['self_team']}, {obs['self_alignment']}).\n\n{_beliefs_readonly(game, player_id)}")
         known_evil = obs.get("known_evil")
         bluffs = obs.get("bluffs")
@@ -173,7 +186,7 @@ class LLMNightAgent(botc.NightAgent):
         obs = game.build_observation(player_id)
         brief = _ACTION_BRIEF.get(action, f"Resolve your night action ({action}).")
         system = (
-            f"{RULES}\n\nYou are {obs['self_name']}, playing the {obs['self_character_name']} "
+            f"{RULES}{_persona(obs['self_name'])}\n\nYou are {obs['self_name']}, playing the {obs['self_character_name']} "
             f"({obs['self_team']}, {obs['self_alignment']}).\n\n{_beliefs_readonly(game, player_id)}"
         )
         known_evil = obs.get("known_evil")
@@ -514,7 +527,7 @@ class LLMDayAgent(botc.DayAgent):
         p = game.player(player_id)
         ctx = _day_context(game, player_id)
         system = (
-            f"{RULES}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
+            f"{RULES}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
             f"{botc.CHARACTERS[p.believed_character].name} "
             f"({ctx['you']['team']}, {ctx['you']['alignment']}).\n"
             f"Game state (JSON):\n{json.dumps(ctx, ensure_ascii=False)}\n\n"
@@ -541,7 +554,7 @@ class LLMDayAgent(botc.DayAgent):
         p = game.player(player_id)
         ctx = _day_context(game, player_id)
         system = (
-            f"{RULES}{VOICE}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
+            f"{RULES}{VOICE}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
             f"{botc.CHARACTERS[p.believed_character].name} "
             f"({ctx['you']['team']}, {ctx['you']['alignment']}).\n"
             f"Game state (JSON):\n{json.dumps(ctx, ensure_ascii=False)}\n\n"
@@ -562,7 +575,7 @@ class LLMDayAgent(botc.DayAgent):
         ctx = _day_context(game, player_id)
         living = [i for i in game.living_ids() if i != player_id]
         system = (
-            f"{RULES}{VOICE}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
+            f"{RULES}{VOICE}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
             f"{botc.CHARACTERS[p.believed_character].name} "
             f"({ctx['you']['team']}, {ctx['you']['alignment']}).\n"
             f"Game state (JSON):\n{json.dumps(ctx, ensure_ascii=False)}\n\n"
@@ -584,7 +597,7 @@ class LLMDayAgent(botc.DayAgent):
         authors = kind in _BELIEF_KINDS
         belief_text = _beliefs_blurb(game, player_id) if authors else _beliefs_readonly(game, player_id)
         system = (
-            f"{RULES}{VOICE}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
+            f"{RULES}{VOICE}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
             f"{botc.CHARACTERS[p.believed_character].name} "
             f"({ctx['you']['team']}, {ctx['you']['alignment']}).\n"
             f"Game state (JSON):\n{json.dumps(ctx, ensure_ascii=False)}\n\n"

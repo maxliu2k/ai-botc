@@ -97,16 +97,24 @@ GEMINI_AGENT_NAMES = {
 
 
 # ---------------------------------------------------------------------------
-# Local models (Ollama)
+# Local models (Ollama) -- the rainbow table
 # ---------------------------------------------------------------------------
-# Eight seats, all pointing at the SAME local model. Duplicating one model is
-# what makes local play viable on modest hardware: the weights load once and
-# stay resident, instead of Ollama swapping a different 5GB file per turn.
+# Eight seats, all running the SAME local model. Duplicating one model is what
+# makes local play viable on modest hardware: the weights load once and stay
+# resident instead of Ollama swapping a multi-GB file between every turn.
 #
-# Behavioural variation between these seats comes only from role, private
-# information, and sampling temperature -- not from model identity. Keep the
-# temperature up or eight identical seats converge on identical phrasing and
-# the bluffs become trivial to spot.
+# The seats are named for colours, so models address each other as "Blue" or
+# "Violet" rather than by a model name that is identical for all eight. Each
+# carries a distinct persona: with the same weights, the same prompt, and the
+# same temperature, eight seats converge on near-identical phrasing and their
+# bluffs become trivially spottable. The persona is the only thing making them
+# behave like different players. (Credit to CoolPuzzler's PR for the idea --
+# an earlier version of this file used bare Q1..Q8 with nothing to tell them
+# apart.)
+#
+# Personas describe HOW a seat argues, never WHAT it knows and never its
+# alignment -- the game deals that. A persona that leaked team information
+# would hand the table a free read.
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1")
 LOCAL_MODEL_ID = os.environ.get("BOTC_LOCAL_MODEL", "qwen3.5:9b")
 
@@ -114,8 +122,68 @@ LOCAL_MODEL_ID = os.environ.get("BOTC_LOCAL_MODEL", "qwen3.5:9b")
 # the SDK default (600s) would abort a call that was going to succeed.
 LOCAL_TIMEOUT = float(os.environ.get("BOTC_LOCAL_TIMEOUT", "1800"))
 
-LOCAL_AGENT_NAMES = {f"Q{i}" for i in range(1, 9)}
-LOCAL_MODEL_BY_ALIAS = {a: LOCAL_MODEL_ID for a in sorted(LOCAL_AGENT_NAMES)}
+# A local model cannot spend the token budgets sized for a frontier model: a
+# 4,400-token ceiling on a CPU at single-digit tokens/sec is a twenty-minute
+# call. Requests above this are clamped. (Ported from CoolPuzzler's PR.)
+LOCAL_MAX_OUTPUT_TOKENS = int(os.environ.get("BOTC_LOCAL_MAX_TOKENS", "1200"))
+
+# colour: the seat's identity everywhere -- avatar tile, logo tint, nametag.
+LOCAL_IDENTITIES: Dict[str, Dict[str, str]] = {
+    "Red": {
+        "color": "#e6314a",
+        "personality": "You are blunt and forward. You push for a decision rather than "
+                       "letting a day drift, and you say plainly who you suspect and why.",
+    },
+    "Orange": {
+        "color": "#ef7f1a",
+        "personality": "You are warm and talkative. You draw quiet players out with direct "
+                       "questions and you notice who is avoiding being pinned down.",
+    },
+    "Yellow": {
+        "color": "#e3c317",
+        "personality": "You are cheerful and a little scattered, but you remember exactly what "
+                       "people claimed and you bring up old contradictions at awkward moments.",
+    },
+    "Green": {
+        "color": "#3aad4e",
+        "personality": "You are steady and evidence-driven. You weigh what has actually been "
+                       "shown over what sounds convincing, and you resist bandwagons.",
+    },
+    "Cyan": {
+        "color": "#17aebc",
+        "personality": "You are precise and a little cold. You reason out loud in clear steps "
+                       "and you ask for specifics whenever someone is vague.",
+    },
+    "Blue": {
+        "color": "#3070d4",
+        "personality": "You are calm and organised. You summarise the table's state, keep track "
+                       "of who has not spoken, and try to structure the day.",
+    },
+    "Indigo": {
+        "color": "#5f4dd8",
+        "personality": "You are quiet and watchful. You speak rarely and briefly, but when you "
+                       "do you commit hard to a read and defend it.",
+    },
+    "Violet": {
+        "color": "#9c4bcc",
+        "personality": "You are contrarian and provocative. You argue the unpopular position to "
+                       "see who folds under pressure, and you distrust easy consensus.",
+    },
+}
+
+LOCAL_AGENT_NAMES = set(LOCAL_IDENTITIES)
+LOCAL_MODEL_BY_ALIAS = {a: LOCAL_MODEL_ID for a in LOCAL_IDENTITIES}
+
+
+def local_personality(alias: str) -> str:
+    """Persona line for a local seat; empty string for cloud aliases."""
+    return LOCAL_IDENTITIES.get(alias, {}).get("personality", "")
+
+
+def local_color(alias: str) -> str:
+    """Rainbow hex for a local seat; empty string for cloud aliases."""
+    return LOCAL_IDENTITIES.get(alias, {}).get("color", "")
+
 
 # Registered here too so DEFAULT_AGENT_MODELS[alias] resolves for local seats.
 DEFAULT_AGENT_MODELS.update(LOCAL_MODEL_BY_ALIAS)

@@ -105,21 +105,51 @@ print('missing:', ' '.join(missing) if missing else 'none')
 
 ## Running local models (Ollama)
 
-Eight seats are pre-wired to a single local model. Duplicating one model rather
-than running eight different ones is deliberate: the weights load once and stay
-resident, instead of Ollama swapping a different multi-GB file between every
-turn.
+Eight seats run the **same** local model. Duplicating one model rather than
+running eight different ones is deliberate: the weights load once and stay
+resident, instead of Ollama swapping a multi-GB file between every turn.
 
 ```bash
 ollama pull qwen3.5:9b
 ollama serve
 ```
 
-Then deal the default lineup -- seats `Qwen 9B #1` through `#8` are already the
-default `seatSetup`, so pressing **5** deals them.
-
+The eight seats are already the default lineup, so pressing **5** deals them.
 Verify the tag against `ollama list`; override with `BOTC_LOCAL_MODEL` if the
 registry names it differently.
+
+### The rainbow table
+
+Seats are named for colours, so the models address each other as "Blue" or
+"Violet" rather than by a model name that is identical for all eight. Each
+carries a distinct persona -- with the same weights, the same prompt and the
+same temperature, eight seats otherwise converge on near-identical phrasing and
+every bluff reads the same. The persona is the only thing making them play like
+different people.
+
+| Seat | Colour | Manner |
+| --- | --- | --- |
+| `Red` | #e6314a | Blunt and forward |
+| `Orange` | #ef7f1a | Warm and talkative |
+| `Yellow` | #e3c317 | Cheerful and a little scattered, but you remember exactly what people claimed and you bring up old contradictions at awkward moments. |
+| `Green` | #3aad4e | Steady and evidence-driven |
+| `Cyan` | #17aebc | Precise and a little cold |
+| `Blue` | #3070d4 | Calm and organised |
+| `Indigo` | #5f4dd8 | Quiet and watchful |
+| `Violet` | #9c4bcc | Contrarian and provocative |
+
+Personas describe *how* a seat argues, never what it knows and never its
+alignment -- the game deals that. A persona that leaked team information would
+hand the table a free read.
+
+Each seat's colour is its identity throughout the UI: the avatar tile is a dark
+tint of it, the nametag is drawn in it, and the Qwen logo is painted in it via a
+CSS mask (the mask uses the image's alpha as a stencil, so it works whatever
+colours the source file contains).
+
+**Supply `app/logos/qwen.png`.** It is not shipped. Any square image with
+transparency works -- only its alpha channel is used, since the colour comes
+from the mask. Without it each seat falls back to a text badge.
 
 ### Environment variables
 
@@ -128,16 +158,21 @@ registry names it differently.
 | `BOTC_LOCAL_MODEL` | `qwen3.5:9b` | Model all eight local seats use |
 | `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | Ollama's OpenAI-compatible endpoint |
 | `BOTC_LOCAL_TIMEOUT` | `1800` | Per-call timeout, seconds |
+| `BOTC_LOCAL_MAX_TOKENS` | `1200` | Output ceiling for local calls |
 | `BOTC_TALK_TIMEOUT` | `90` | Private-talk / discussion call timeout |
 | `BOTC_REFLECT_TIMEOUT` | `240` | Belief-grimoire call timeout |
 | `BOTC_BELIEF_BASE` / `BOTC_BELIEF_PER_SEAT` | `3000` / `200` | Grimoire token ceiling |
 | `BOTC_SKIP_REFLECT` | unset | Set to `1` to disable grimoires entirely |
 
-**The defaults are tuned for cloud models and will not work locally.** A
-grimoire at a full table is ~5,400 tokens; at the single-digit tokens/sec a CPU
-gets from a 9B, that is roughly 18 minutes against a 240-second timeout, so
-every reflect times out and seats play with permanently empty memory. Raise the
-timeouts, or turn reflects off:
+`BOTC_LOCAL_MAX_TOKENS` is applied automatically: callers ask for budgets sized
+for a frontier model (up to 4,400 tokens), which on a CPU at single-digit
+tokens/sec would be a twenty-minute call. Local requests are clamped to it.
+
+**The timeout defaults are tuned for cloud models and will not work locally.** A
+grimoire at a full table is ~5,400 tokens; at single-digit tokens/sec that is
+roughly 18 minutes against a 240-second timeout, so every reflect times out and
+seats play with permanently empty memory. Raise the timeouts, or turn reflects
+off:
 
 ```bash
 BOTC_SKIP_REFLECT=1 BOTC_TALK_TIMEOUT=600 BOTC_REFLECT_TIMEOUT=1800 OLLAMA_KEEP_ALIVE=-1 OLLAMA_NUM_PARALLEL=1 uvicorn app.botc_server:app --port 8010
@@ -145,9 +180,6 @@ BOTC_SKIP_REFLECT=1 BOTC_TALK_TIMEOUT=600 BOTC_REFLECT_TIMEOUT=1800 OLLAMA_KEEP_
 
 Expect a day cycle in tens of minutes with reflects off, and several hours with
 them on. This is an overnight-batch setup, not something to watch live.
-
-Local seats render a text badge instead of a logo -- there is no Qwen logo file.
-Drop one at `app/logos/qwen.png` and add a `LOGO` entry if you want art.
 
 ## Layout
 

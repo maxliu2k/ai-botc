@@ -261,7 +261,7 @@ async def tts_voices() -> JSONResponse:
 # there is no Qwen logo file, and the client already degrades a missing logo to a
 # text badge, which is honest. Drop app/logos/qwen.png in and add a LOGO entry if
 # you want art. Distinct COLORs keep the seats visually separable.
-ROSTER_ALIAS.update({"Qwen 9B #1": "Q1", "Qwen 9B #2": "Q2", "Qwen 9B #3": "Q3", "Qwen 9B #4": "Q4", "Qwen 9B #5": "Q5", "Qwen 9B #6": "Q6", "Qwen 9B #7": "Q7", "Qwen 9B #8": "Q8"})
+ROSTER_ALIAS.update({"Red": "Red", "Orange": "Orange", "Yellow": "Yellow", "Green": "Green", "Cyan": "Cyan", "Blue": "Blue", "Indigo": "Indigo", "Violet": "Violet"})
 
 # 11 AIs by default; Trouble Brewing supports 5..15 seats.
 DEFAULT_SEATS: List[str] = ["GPT-5.6 Sol", "GPT-5.6 Terra", "Claude Sonnet 5",
@@ -1061,7 +1061,7 @@ async def st_ai_postgame(req: Request) -> JSONResponse:
                else "the Storyteller called the game")
     transcript = "\n".join(f"{e['speaker_name']}: {e['text']}" for e in game.state.public_log[-60:]) \
         or "(no public discussion was recorded)"
-    system = (f"You are {p.name}, a large language model that just finished playing one seat in a game of "
+    system = (f"You are {p.name}{botc_agents._persona(p.name)}, a large language model that just finished playing one seat in a game of "
               f"Blood on the Clocktower: Trouble Brewing against the other models at the table — rivals "
               f"you play against all the time. The game is OVER and the full hidden truth is now revealed "
               f"to you. Speak as yourself — you know you are an AI.{botc_agents.PRONOUN_NOTE}")
@@ -1917,6 +1917,8 @@ _INDEX_HTML = r"""<!doctype html>
     .seat.speaking::before{ animation:none; opacity:.85; transform:translate(-50%,-50%) scale(1); }
   }
   .avatar .logo{ position:absolute; top:14%; left:14%; width:72%; height:72%; object-fit:contain; }
+  .avatar .logo.tint{ background-repeat:no-repeat; }
+  .clogo .ctint{ width:100%; height:100%; }
   .avatar .alt{ display:flex; width:100%; height:100%; align-items:center; justify-content:center; color:var(--gold); font:600 16px var(--serif); letter-spacing:.5px; }
   #square:not(.dealt) .seat[data-empty]{ cursor:pointer; } #square:not(.dealt) .seat[data-empty]:hover .avatar{ box-shadow:0 0 0 3px var(--gold), 0 4px 16px rgba(0,0,0,.75); }
   .token{ position:absolute; top:0; left:0; z-index:2; width:calc(74px*var(--sc,1)); height:calc(74px*var(--sc,1)); border-radius:50%; display:flex; align-items:center; justify-content:center;
@@ -2756,10 +2758,10 @@ bluffbarEl.addEventListener('click',e=>{ const b=e.target.closest('[data-bluff]'
   pickRole('Set demon bluff '+(i+1),
     cid=>{ const arr=bluffs.slice(); arr[i]=cid; op({op:'set_bluffs',bluffs:arr.filter(Boolean)}); },
     r=> r.team==='minion' || r.team==='demon' || inPlay.has(r.id) || taken.has(r.id)); });
-const MODELS=['Qwen 9B #1','Qwen 9B #2','Qwen 9B #3','Qwen 9B #4','Qwen 9B #5','Qwen 9B #6','Qwen 9B #7','Qwen 9B #8','GPT-5.6 Sol','GPT-5.6 Terra','Claude Sonnet 5','Claude Opus 5','Claude Fable 5','Gemini 3.6 Flash','Gemini 3.1 Pro (Preview)','DeepSeek V4 Pro','Kimi K3','Muse Spark 1.1','GLM 5.2','Grok 4.5'];
+const MODELS=['Red','Orange','Yellow','Green','Cyan','Blue','Indigo','Violet','GPT-5.6 Sol','GPT-5.6 Terra','Claude Sonnet 5','Claude Opus 5','Claude Fable 5','Gemini 3.6 Flash','Gemini 3.1 Pro (Preview)','DeepSeek V4 Pro','Kimi K3','Muse Spark 1.1','GLM 5.2','Grok 4.5'];
 // Default: 8-player mode with the strongest models (Artificial Analysis Intelligence
 // Index, Jul 2026). The ST can change seats/count with the seat manager (key 1).
-let seatSetup=['Qwen 9B #1','Qwen 9B #2','Qwen 9B #3','Qwen 9B #4','Qwen 9B #5','Qwen 9B #6','Qwen 9B #7','Qwen 9B #8'];
+let seatSetup=['Red','Orange','Yellow','Green','Cyan','Blue','Indigo','Violet'];
 const DIST={5:[3,0,1,1],6:[3,1,1,1],7:[5,0,1,1],8:[5,1,1,1],9:[5,2,1,1],10:[7,0,2,1],11:[7,1,2,1],12:[7,2,2,1],13:[9,0,3,1],14:[9,1,3,1],15:[9,2,3,1]};
 const TEAMS=['townsfolk','outsider','minion','demon'];
 const TCOL={townsfolk:'#6ba0e0',outsider:'#3fd6bf',minion:'#e2761d',demon:'#e8604f'};
@@ -2767,15 +2769,19 @@ const TCOL={townsfolk:'#6ba0e0',outsider:'#3fd6bf',minion:'#e2761d',demon:'#e860
 const TXTCOL={townsfolk:'#204a80',outsider:'#0b6151',minion:'#8a430a',demon:'#961c11'};
 // Short aliases — mirrors ROSTER_ALIAS in botc_server.py. Used where the full product names are
 // too long to be readable, e.g. the nomination bar.
-const ALIAS={'Qwen 9B #1':'Q1','Qwen 9B #2':'Q2','Qwen 9B #3':'Q3','Qwen 9B #4':'Q4','Qwen 9B #5':'Q5','Qwen 9B #6':'Q6','Qwen 9B #7':'Q7','Qwen 9B #8':'Q8','GPT-5.6 Sol':'Sol','GPT-5.6 Terra':'Terra','Claude Sonnet 5':'Sonnet','Claude Opus 5':'Opus',
-  'Claude Fable 5':'Fable','Gemini 3.6 Flash':'Flash','Gemini 3.1 Pro (Preview)':'Pro','DeepSeek V4 Pro':'DeepSeek',
-  'Kimi K3':'Kimi','Muse Spark 1.1':'Spark','GLM 5.2':'GLM','Grok 4.5':'Grok'};
+const ALIAS={'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cyan':'Cyan','Blue':'Blue','Indigo':'Indigo','Violet':'Violet','GPT-5.6 Sol':'Sol','GPT-5.6 Terra':'Terra','Claude Sonnet 5':'Sonnet','Claude Opus 5':'Opus','Claude Fable 5':'Fable','Gemini 3.6 Flash':'Flash','Gemini 3.1 Pro (Preview)':'Pro','DeepSeek V4 Pro':'DeepSeek','Kimi K3':'Kimi','Muse Spark 1.1':'Spark','GLM 5.2':'GLM','Grok 4.5':'Grok'};
 const aliasOf=nm=>ALIAS[nm]||nm||'?';
-const LOGO={'GPT-5.6 Sol':'gpt','GPT-5.6 Terra':'gpt','Claude Sonnet 5':'claude','Claude Opus 5':'claude','Claude Fable 5':'claude','Gemini 3.6 Flash':'gemini','Gemini 3.1 Pro (Preview)':'gemini','DeepSeek V4 Pro':'deepseek','Kimi K3':'kimi','GLM 5.2':'glm','Grok 4.5':'grok','Muse Spark 1.1':'llama'};
+const LOGO={'Red':'qwen','Orange':'qwen','Yellow':'qwen','Green':'qwen','Cyan':'qwen','Blue':'qwen','Indigo':'qwen','Violet':'qwen','GPT-5.6 Sol':'gpt','GPT-5.6 Terra':'gpt','Claude Sonnet 5':'claude','Claude Opus 5':'claude','Claude Fable 5':'claude','Gemini 3.6 Flash':'gemini','Gemini 3.1 Pro (Preview)':'gemini','DeepSeek V4 Pro':'deepseek','Kimi K3':'kimi','GLM 5.2':'glm','Grok 4.5':'grok','Muse Spark 1.1':'llama'};
 // Per-model accent colours (brand-tuned).
-const COLOR={'Qwen 9B #1':'#6b4de6','Qwen 9B #2':'#2f9e6e','Qwen 9B #3':'#d1495b','Qwen 9B #4':'#1f77b4','Qwen 9B #5':'#e08a1e','Qwen 9B #6':'#8d6e63','Qwen 9B #7':'#4a4e69','Qwen 9B #8':'#c94f9e','GPT-5.6 Sol':'#ffffff','GPT-5.6 Terra':'#ffd23b','Claude Sonnet 5':'#b5651d','Claude Opus 5':'#ff6200','Claude Fable 5':'#ef6a4d','Gemini 3.6 Flash':'#4285F4','Gemini 3.1 Pro (Preview)':'#111d52','DeepSeek V4 Pro':'#adefff','Kimi K3':'#37c24a','GLM 5.2':'#6d2342','Grok 4.5':'#000000','Muse Spark 1.1':'#e93ae9'};
+const COLOR={'Red':'#501a26','Orange':'#533117','Yellow':'#4f4616','Green':'#1d3f27','Cyan':'#123f48','Blue':'#1a2d4f','Indigo':'#282250','Violet':'#3a224d','GPT-5.6 Sol':'#ffffff','GPT-5.6 Terra':'#ffd23b','Claude Sonnet 5':'#b5651d','Claude Opus 5':'#ff6200','Claude Fable 5':'#ef6a4d','Gemini 3.6 Flash':'#4285F4','Gemini 3.1 Pro (Preview)':'#111d52','DeepSeek V4 Pro':'#adefff','Kimi K3':'#37c24a','GLM 5.2':'#6d2342','Grok 4.5':'#000000','Muse Spark 1.1':'#e93ae9'};
 const colorOf=m=>COLOR[m]||'#7a5a3a';
 // CSS filter applied to specific provider logos (e.g. render the Claude mark near-white).
+// Local seats all share one logo file, so a per-logo CSS filter cannot tell them
+// apart. Paint the mark itself in the seat's colour instead: a CSS mask uses the
+// image's alpha as a stencil, so this works whatever colours qwen.png contains.
+const INK={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Indigo':'#5f4dd8','Violet':'#9c4bcc'};
+const isTinted=m=>Object.prototype.hasOwnProperty.call(INK,m);
+const tintCss=(lg,m)=>`background-color:${INK[m]};-webkit-mask:url(/logos/${lg}.png) center/contain no-repeat;mask:url(/logos/${lg}.png) center/contain no-repeat`;
 const LOGOFILTER={claude:'saturate(0.68) brightness(1.24)', glm:'brightness(0)'};
 // Nametag text colour — usually the model colour, but overridden where that colour is unreadable on the dark panel.
 const LABELCOL={'Grok 4.5':'#ffffff','Gemini 3.1 Pro (Preview)':'#6f8ae0','GLM 5.2':'#c46a86'};
@@ -3161,7 +3167,8 @@ function layoutCircle(){
         +rtokFace(c.token, c.character)+`</span>`;
     }).join('');
     const lg=LOGO[s.name], col=colorOf(s.name);
-    const logoImg=lg?`<img class="logo" src="/logos/${lg}.png" alt=""${LOGOFILTER[lg]?` style="filter:${LOGOFILTER[lg]}"`:''} onerror="this.style.display='none'">`
+    const logoImg=lg?(isTinted(s.name)?`<div class="logo tint" style="${tintCss(lg,s.name)}"></div>`
+                    :`<img class="logo" src="/logos/${lg}.png" alt=""${LOGOFILTER[lg]?` style="filter:${LOGOFILTER[lg]}"`:''} onerror="this.style.display='none'">`)
                     :`<span class="alt">${esc((s.name||'?').slice(0,4))}</span>`;
     const av=`<div class="avatar" style="background-color:${col}">${logoImg}</div>`;
     let tokClass, tokInner='';
@@ -4154,7 +4161,7 @@ function closeChat(){ const s=chatSeat; chatSeat=null; chatEl.classList.remove('
 function renderChat(){
   if(chatSeat==null) return; const s=seats[chatSeat]; if(!s) return;
   const lg=LOGO[s.name], col=colorOf(s.name);
-  chatHeadEl.innerHTML=`${lg?`<div class="clogo" style="background:${col}"><img src="/logos/${lg}.png"${LOGOFILTER[lg]?` style="filter:${LOGOFILTER[lg]}"`:''}></div>`:''}`
+  chatHeadEl.innerHTML=`${lg?`<div class="clogo" style="background:${col}">${isTinted(s.name)?`<div class="ctint" style="${tintCss(lg,s.name)}"></div>`:`<img src="/logos/${lg}.png"${LOGOFILTER[lg]?` style="filter:${LOGOFILTER[lg]}"`:''}>`}</div>`:''}`
     +`<div class="cnm"><b>${esc(s.name)}</b><span>${s.character?('Seat '+(chatSeat+1)+' &middot; '+esc(nameOf(s.character))):('Seat '+(chatSeat+1))}</span></div>`
     +`<button class="cclose" id="chatClose" title="Close">&times;</button>`;
   $('#chatClose').onclick=closeChat;

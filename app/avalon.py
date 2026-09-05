@@ -541,6 +541,35 @@ def _repair_json_text(text: str) -> str:
     return fixed
 
 
+def _iter_top_level_json_spans(text: str):
+    """Yield every balanced top-level {...} span in `text`.
+
+    Local models often emit more than one object in a single reply, e.g.
+        {"you": {...}},
+        {"beliefs": {...}, ...}
+    The single-candidate extractor only ever saw the first, so a reply that
+    contained the right object second was scored as malformed and burned a
+    retry. Brace counting is string- and escape-aware so a `{` inside a quoted
+    value does not open a phantom object. (Ported from CoolPuzzler's PR.)"""
+    depth = 0; start = -1; in_str = False; esc = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if esc:            esc = False
+            elif ch == "\\":   esc = True
+            elif ch == '"':    in_str = False
+            continue
+        if ch == '"':          in_str = True
+        elif ch == "{":
+            if depth == 0: start = i
+            depth += 1
+        elif ch == "}":
+            if depth:
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    yield text[start:i + 1]
+                    start = -1
+
+
 def _extract_json_object(raw: str) -> dict:
     candidates = []
     primary = re.sub(r"^```(?:json)?\s*", "", (raw or "").strip(), flags=re.IGNORECASE)
@@ -550,6 +579,9 @@ def _extract_json_object(raw: str) -> dict:
     inner = _extract_first_json_candidate(raw or "")
     if inner and inner not in candidates:
         candidates.append(inner)
+    for span in _iter_top_level_json_spans(raw or ""):
+        if span not in candidates:
+            candidates.append(span)
     for candidate in list(candidates):
         repaired = _repair_json_text(candidate)
         if repaired and repaired not in candidates:
@@ -724,6 +756,9 @@ async def _call_model_text_once(
         # branch MUST come before the OpenRouter check below, which would otherwise
         # capture these aliases whenever an OpenRouter key happens to be present.
         model = model_registry.LOCAL_MODEL_BY_ALIAS.get(alias, model)
+        # Budgets sized for a frontier model are unaffordable locally: 4,400
+        # tokens at single-digit tokens/sec is a twenty-minute call.
+        max_tokens = min(max_tokens, model_registry.LOCAL_MAX_OUTPUT_TOKENS)
         LOGGER.info('Calling model alias=%s provider=ollama model=%s max_tokens=%s temperature=%.2f',
                     alias, model, max_tokens, temperature)
         client = AsyncOpenAI(api_key='ollama', base_url=model_registry.OLLAMA_BASE_URL,
@@ -933,6 +968,7 @@ async def stream_model_text(
     model = model_registry.DEFAULT_AGENT_MODELS.get(alias)
     if alias in model_registry.LOCAL_AGENT_NAMES:
         local_model = model_registry.LOCAL_MODEL_BY_ALIAS.get(alias, model or '')
+        max_tokens = min(max_tokens, model_registry.LOCAL_MAX_OUTPUT_TOKENS)
         LOGGER.info('Streaming model alias=%s provider=ollama model=%s max_tokens=%s',
                     alias, local_model, max_tokens)
         client = AsyncOpenAI(api_key='ollama', base_url=model_registry.OLLAMA_BASE_URL,
