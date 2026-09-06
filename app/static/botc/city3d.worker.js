@@ -1480,6 +1480,24 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
     return m;
   }
   function metal(c) { return new THREE_.MeshLambertMaterial({ color: (c || 0x5f4636) }); }
+  // Real metal, not gold paint. metal() above is a MeshLambertMaterial: no metalness,
+  // no roughness, no reflection -- so crowns, masts and finials rendered as flat tan
+  // shapes that read as yellow plastic against the sky. A standard material at
+  // metalness 1 with the sky envMap mirrors its surroundings the way stainless steel
+  // does: it picks up the maroon sky and the low sun instead of sitting there as a
+  // block of colour, and it stops looking like a different material to the city.
+  function shinyMetal(c) {
+    if (!envMap) return new THREE_.MeshLambertMaterial({ color: (c || 0xaab2bb) });
+    var m = new THREE_.MeshStandardMaterial({
+      color: (c || 0xaab2bb), metalness: 1.0, roughness: 0.24,
+      envMap: envMap, envMapIntensity: 1.5
+    });
+    m.userData.dayColor = m.color.clone();
+    // Same reflection curve as the glass: a bright day-sky mirror at night is wrong.
+    m.userData.glass = true;
+    glassMats.push(m);
+    return m;
+  }
   function boxP(w, h, dp, y0, tint, solid) {
     var mat = solid ? metal(tint) : glass(tint);
     var m = new THREE_.Mesh(boxGeo, mat);
@@ -1488,8 +1506,8 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
     setRep(mat, rep(w), rep(h));
     return m;
   }
-  function cylP(topR, botR, h, seg, y0, tint, solid) {
-    var mat = solid ? metal(tint) : glass(tint);
+  function cylP(topR, botR, h, seg, y0, tint, solid, shiny) {
+    var mat = shiny ? shinyMetal(tint) : (solid ? metal(tint) : glass(tint));
     var m = new THREE_.Mesh(new THREE_.CylinderGeometry(topR, botR, 1, seg), mat);
     m.scale.set(1, h, 1);
     m.position.y = y0 + h / 2;
@@ -1532,7 +1550,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
     burj: function () {
       var g = new THREE_.Group(), y = 0, w = 86, i;
       for (i = 0; i < 9; i++) { g.add(boxP(w, 38, w, y, 0x0e1018)); y += 38; w *= 0.86; }
-      g.add(cylP(0.4, 3, 120, 8, y, 0x5f4636, true));
+      g.add(cylP(0.4, 3, 120, 8, y, 0x9aa3ad, true, true));
       return g;
     },
     // The Shard: a glass body that tapers only mildly (so the window grid
@@ -1562,7 +1580,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
       g.add(boxP(88, 140, 78, y, 0x141016)); y += 140;
       g.add(boxP(52, 86, 48, y, 0x141016)); y += 86;
       g.add(boxP(28, 36, 26, y, 0x141016)); y += 36;
-      g.add(cylP(1, 3, 90, 10, y, 0x5f4636, true));
+      g.add(cylP(1, 3, 90, 10, y, 0x9aa3ad, true, true));
       return g;
     },
     // Chrysler: shaft + shrinking crown tiers + needle.
@@ -1574,7 +1592,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
       g.add(boxP(78, 220, 78, y, 0x161018)); y += 220;
       var r = 52, i;   // circumradius: face-to-face is r*sqrt(2), just inside the 78 shaft
       for (i = 0; i < 5; i++) {
-        var tier = cylP(r * 0.6, r, 18, 4, y, 0xc2a879, true);
+        var tier = cylP(r * 0.6, r, 18, 4, y, 0xaab2bb, true, true);
         tier.rotation.y = Math.PI / 4;                 // flats parallel to the shaft's faces
         // Floodlit after dark. Unlit, the crown simply vanished into the night sky and the
         // tower lost the thing that identifies it. Registering the material with the window
@@ -1588,7 +1606,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
         g.add(tier);
         y += 18; r *= 0.72;
       }
-      g.add(cylP(0.3, 2, 66, 8, y, 0xd2bd8e, true));
+      g.add(cylP(0.3, 2, 66, 8, y, 0xc2c9d1, true, true));
       return g;
     },
     // Gherkin: lathe of a sine-bulged profile.
@@ -1620,7 +1638,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
         m.rotation.y = Math.PI / 4;
         g.add(m); y += 34;
       }
-      g.add(cylP(0.3, 4, 78, 8, y, 0x5f4636, true));
+      g.add(cylP(0.3, 4, 78, 8, y, 0x9aa3ad, true, true));
       return g;
     },
     // One WTC: tapered octagonal prism + antenna.
@@ -1629,7 +1647,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
       var m = cylP(30, 46, 340, 8, 0, 0x0a1016);
       m.rotation.y = Math.PI / 8;
       g.add(m);
-      g.add(cylP(0.4, 1.5, 90, 8, 340, 0xd2bd8e, true));
+      g.add(cylP(0.4, 1.5, 90, 8, 340, 0xc2c9d1, true, true));
       return g;
     },
     // Bank of China: three interlocking triangular prisms of rising height.
@@ -1644,7 +1662,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
       g.add(tri(150, 0, 0));
       g.add(tri(240, 12, -8));
       g.add(tri(330, -6, 10));
-      g.add(cylP(0.3, 1, 58, 6, 330, 0x5f4636, true));
+      g.add(cylP(0.3, 1, 58, 6, 330, 0x9aa3ad, true, true));
       return g;
     },
     // Transamerica: a single slender 4-sided pyramid.
@@ -1659,7 +1677,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
     petronas: function () {
       var g = new THREE_.Group(), y = 0, r = 46, i;
       for (i = 0; i < 6; i++) { g.add(cylP(r, r, 46, 16, y, 0x0c1018)); y += 46; r *= 0.9; }
-      g.add(cylP(0.3, 3, 80, 10, y, 0xd2bd8e, true));
+      g.add(cylP(0.3, 3, 80, 10, y, 0xc2c9d1, true, true));
       return g;
     },
     // Turning Torso: 9 slab segments, each twisted a little further.
@@ -1705,7 +1723,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
         g.add(boxP(w, 32, w, y, 0x141019));
         y += 32; w *= 0.82;
       }
-      g.add(cylP(2, 5, 40, 6, y, 0xc2a879, true));                     // small finial
+      g.add(cylP(2, 5, 40, 6, y, 0xaab2bb, true, true));                     // small finial
       return g;
     },
 
@@ -1715,7 +1733,11 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
       var g = new THREE_.Group(), y = 0, w = 96, dp = 30, i;
       for (i = 0; i < 12; i++) {
         var m = boxP(w, 26, dp, y, 0x0d1620);
-        m.position.x = i * 3.4;                                        // progressive lean
+        // Was i * 3.4 -- 37 units of sideways drift over 312 of height. Because each
+        // floor plate is a full box rather than a sheared one, that did not read as a
+        // designed lean; it read as a stack of slabs sliding apart. A tenth of it gives
+        // the silhouette a slight sail-like rake while staying plumb.
+        m.position.x = i * 0.35;
         g.add(m);
         y += 26; w *= 0.94;
       }
@@ -1730,7 +1752,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
       var sh = cylP(9, 34, 330, 4, 44, 0x141a22);
       sh.rotation.y = Math.PI / 4;                                     // flats face the streets
       g.add(sh);
-      g.add(cylP(0.5, 9, 46, 4, 374, 0xd2bd8e, true));
+      g.add(cylP(0.5, 9, 46, 4, 374, 0xc2c9d1, true, true));
       return g;
     },
 
@@ -1742,7 +1764,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
       g.add(cylP(40, 26, 22, 18, 214, 0x0e1620));                      // pod underside flare
       g.add(cylP(34, 40, 16, 18, 236, 0x0e1620));                      // pod glass ring
       g.add(cylP(9, 13, 26, 12, 252, 0x6a6259, true));                 // above-pod shaft
-      g.add(cylP(0.6, 4, 96, 8, 278, 0xc2a879, true));                 // mast
+      g.add(cylP(0.6, 4, 96, 8, 278, 0xaab2bb, true, true));                 // mast
       return g;
     },
 
