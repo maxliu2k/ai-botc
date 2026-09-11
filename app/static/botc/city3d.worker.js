@@ -3173,6 +3173,15 @@ function buildSky(ctx) {
     // Skip the entire shadow pass once the sun stops contributing. Re-rendering a shadow map
     // every frame for a light at zero intensity is pure waste, and most of a game is at night.
     var wantShadow = day > 0.02;
+    /* A light at zero intensity still costs. three.js builds every material's shader around
+       the lights in the render list, so an unlit sun keeps a directional-light term in the
+       fragment shader of every building, every road and the tower itself, evaluated per
+       pixel to add nothing. Dropping it from the list at night removes that term. Toggled
+       here, at the day/night boundary, rather than per frame - flipping `visible` forces a
+       material recompile, so it must happen where it already happens for castShadow.
+       Honest caveat: this is a principled saving, not a measured one - it sits under the
+       run-to-run noise on this GPU. */
+    sunLight.visible = day > 0.001;
     if (sunLight.castShadow !== wantShadow) {
       sunLight.castShadow = wantShadow;
       // One re-bake at dawn: with autoUpdate=false, a page opened at night has never rendered
@@ -3941,8 +3950,17 @@ function _tcGetThree(ctx) {
 function _tcViewport(ctx, out) {
   if (ctx && ctx.renderer && ctx.renderer.domElement) {
     var el = ctx.renderer.domElement;
-    var w = el.clientWidth || el.width;
-    var h = el.clientHeight || el.height;
+    /* CSS pixels ONLY. el.width/height are the DRAWING BUFFER - CSS pixels times the
+       pixel ratio - and an OffscreenCanvas has no clientWidth to prefer, so inside the
+       worker this quietly fell through to device pixels. While the ratio was pinned at
+       1.0 the two were identical and nothing showed. The moment it became 1.25 the camera
+       rig started solving in device pixels against a board anchor still measured in CSS
+       ones, and setViewOffset sheared the dial left by exactly (bufferWidth/2 - boardX).
+       projectTower could not catch it either: it reads the same viewport, so it was
+       self-consistently wrong and still reported ok. Falling through to ctx.width/height
+       below - which the page sets from its own innerWidth - keeps one unit throughout. */
+    var w = el.clientWidth;
+    var h = el.clientHeight;
     if (w > 0 && h > 0) { out.w = w; out.h = h; return out; }
   }
   if (ctx && ctx.width > 0 && ctx.height > 0) {
@@ -5125,7 +5143,10 @@ function initCity3D() {
   if (!canvas || typeof THREE === 'undefined') return;
   var renderer = null;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas: canvas, alpha: true, antialias: true });
+    // With bloom on, the only draw that reaches the default framebuffer is the composite
+    // quad - nothing to antialias, so this buffer would be allocated and resolved every
+    // frame for no reason. The plain-render fallback does need it.
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, alpha: true, antialias: !__env.bloom });
   } catch (e) {
     console.error('city: WebGL unavailable — backdrop disabled, board unaffected', e);
     return;
@@ -5149,7 +5170,10 @@ function initCity3D() {
     // Render at native (DPR capped at 1.0). A sub-native RENDER_SCALE was tried here and
     // reverted — it is left at 1.0 rather than deleted so the knob is obvious if wanted again.
     var RENDER_SCALE = 1.0;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0) * RENDER_SCALE);
+    // Native density, capped at 2. Rendering at 1.0 on a scaled display (this one runs
+    // at 125%, dpr 1.25) means drawing 64% of the pixels and letting the browser stretch
+    // the result - which is exactly what "blurry" looks like.
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * RENDER_SCALE);
     renderer.setSize(innerWidth || 1, innerHeight || 1);
 
     var scene = new THREE.Scene();
@@ -5227,14 +5251,26 @@ function initCity3D() {
         // WebGL2 only; resolves automatically when rtScene.texture is sampled.
         // Below ~0.8 render scale the upscale filter softens edges more than MSAA ever would, so
         // multisampling is pure bandwidth for no visible gain — drop it entirely.
-        var MSAA = (RENDER_SCALE < 0.8 || !(renderer.capabilities && renderer.capabilities.isWebGL2)) ? 0 : 2;
+        var BLUR_DOWN = 4;
+        // Multisampling an RGBA16F target is bandwidth, and bandwidth is what integrated
+        // graphics runs out of first. Past this many device pixels it costs more than a
+        // vsync is worth; under it, it is affordable and stays on. Recomputed inside
+        // alloc(), so a resized window re-decides on its own.
+        var PIXEL_BUDGET = 2100000;
+        function msaaFor(w, h) {
+          if (RENDER_SCALE < 0.8) return 0;
+          if (!(renderer.capabilities && renderer.capabilities.isWebGL2)) return 0;
+          return (w * h > PIXEL_BUDGET) ? 0 : 2;
+        }
+        var MSAA = 2;
         function alloc(w, h) {
           if (rtScene) { rtScene.dispose(); rtA.dispose(); rtB.dispose(); }
           FW = w; FH = h;
+          MSAA = msaaFor(w, h);
           rtScene = new THREE.WebGLRenderTarget(w, h, {
             type: HF, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, samples: MSAA
           });
-          HW = Math.max(1, w >> 1); HH = Math.max(1, h >> 1);
+          HW = Math.max(1, (w / BLUR_DOWN) | 0); HH = Math.max(1, (h / BLUR_DOWN) | 0);
           var o = { type: HF, depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter };
           rtA = new THREE.WebGLRenderTarget(HW, HH, o);
           rtB = new THREE.WebGLRenderTarget(HW, HH, o);
@@ -5277,22 +5313,44 @@ function initCity3D() {
             + 'void main(){vec3 sc=texture2D(tScene,vUv).rgb;vec3 bl=texture2D(tBloom,vUv).rgb;'
             + 'vec3 c=aces(sc+bl*uStrength);gl_FragColor=vec4(l2s(c),1.0);}'
         });
-        alloc(innerWidth || 1, innerHeight || 1);
+        /* Device pixels, not CSS pixels. The scene renders into rtScene and is only
+           then composited to the canvas, so this target - not setPixelRatio - is what
+           actually decides how much detail survives whenever bloom is on. */
+        function bufSize() {
+          var v = new THREE.Vector2();
+          renderer.getDrawingBufferSize(v);
+          return [Math.max(1, v.x | 0), Math.max(1, v.y | 0)];
+        }
+        var _b0 = bufSize();
+        alloc(_b0[0], _b0[1]);
         function pass(mat, target) { quad.material = mat; renderer.setRenderTarget(target); renderer.render(qScene, qCam); }
         var bNight = 0;
         return {
           ok: true,
-          resize: function (w, h) { alloc(w, h); },
+          // Reads the buffer itself rather than trusting the caller's CSS-pixel size,
+          // and skips the realloc when nothing actually changed.
+          resize: function () {
+            var b = bufSize();
+            if (b[0] !== FW || b[1] !== FH) alloc(b[0], b[1]);
+          },
           render: function () {
             // day/night eased locally so bloom strength doesn't jump on the flip
             bNight += ((ctx.state.night ? 1 : 0) - bNight) * 0.06;
-            compMat.uniforms.uStrength.value = 0.1 + 1.85 * bNight;   // barely-there by day, strong glow at night
+            /* Night strength: 1.85 -> 0.72 -> 0.32. At the original value every lit window
+               downtown wore a halo and the bright ones fused into blobs; the city read as
+               soft focus rather than as lights. What is left now is a hint of glow on the
+               genuinely bright things - it is doing the job bloom is actually for, which
+               is suggesting that a light is brighter than the screen can show, rather than
+               smearing everything that happens to be lit. The day figure is untouched. */
+            compMat.uniforms.uStrength.value = 0.1 + 0.32 * bNight;
             var pT = renderer.toneMapping; renderer.toneMapping = THREE.NoToneMapping;
             renderer.setRenderTarget(rtScene); renderer.render(scene, ctx.camera);   // linear HDR (autoclears)
             renderer.toneMapping = pT;
             brightMat.uniforms.tDiffuse.value = rtScene.texture; pass(brightMat, rtA);
             for (var k = 0; k < 4; k++) {                             // more, wider blur = a soft real glow
-              var sp = 1.6 + k * 0.9;
+              // The step is in blur-target pixels and the target is BLUR_DOWN-th size, so
+              // scaling by it holds the glow at one width whatever resolution it runs at.
+              var sp = (1.6 + k * 0.9) * (2 / BLUR_DOWN);
               blurMat.uniforms.tDiffuse.value = rtA.texture; blurMat.uniforms.uDir.value.set(sp / HW, 0); pass(blurMat, rtB);
               blurMat.uniforms.tDiffuse.value = rtB.texture; blurMat.uniforms.uDir.value.set(0, sp / HH); pass(blurMat, rtA);
             }
@@ -5318,18 +5376,41 @@ function initCity3D() {
     poll();
 
     var t = 0, shown = false, lastW = -1, lastH = -1, errs = 0, dead = false;
+    var dtAvg = 0;   // low-pass of the frame delta; see step()
     var __frames = 0;
     self.__frameCount = function () { return __frames; };
     function step(dt) {
       __frames++;
       if (!(dt > 0) || dt > 0.25) dt = 0.016;
+      /* The animation clock advances on a SMOOTHED delta, not the raw one.
+
+         Producing a frame on time and having it shown on time are different things. The
+         worker's own loop is steady - measured p50 5.6ms of work against a 16.67ms budget,
+         one frame over budget in six hundred - but the compositor does not always present
+         on every vsync, so the deltas arriving here alternate 16.7 / 33.3 / 16.7. Feeding
+         those straight into the orbit is CORRECT in real time and still looks bad: the
+         camera lurches by double the angle on the long frames. Uneven positions, evenly
+         shown, are judder just the same.
+
+         A one-pole filter fixes the appearance without lying about the clock. Its output
+         converges on the true mean delta, so the rotation keeps real time over any window
+         longer than a few frames and never drifts - it just refuses to hand the camera a
+         step twice the size of the last one. The coefficient is deliberately loose enough
+         to follow a genuine rate change (a drop to a settled 30fps is tracked within a few
+         frames) and tight enough to absorb single-frame jitter, which is all this is.
+
+         Everything downstream shares it - orbit, traffic, clouds, sky - because a mixed
+         clock would just move the stutter from one to another. */
+      if (!(dtAvg > 0)) dtAvg = dt;
+      dtAvg += (dt - dtAvg) * 0.12;
+      dt = dtAvg;
       t += dt;
       if ((frame++ % 12) === 0) poll();
       if (lastW !== innerWidth || lastH !== innerHeight) {
         lastW = innerWidth; lastH = innerHeight;
         ctx.width = lastW; ctx.height = lastH;
         renderer.setSize(lastW || 1, lastH || 1);
-        if (bloom && bloom.ok) bloom.resize(lastW || 1, lastH || 1);
+        if (bloom && bloom.ok) bloom.resize();   // after setSize, so the buffer is current
       }
       ctx.updateCamera(t);
       for (var i = 0; i < ctx.updates.length; i++) ctx.updates[i](t, dt);

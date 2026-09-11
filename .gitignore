@@ -40,3 +40,9 @@ Thumbs.db
 # ccc.png is exempt: it is TPI's Community Created Content badge, which the
 # Community Created Content Policy explicitly grants permission to use.
 app/static/botc/*.webp
+
+# --- Local scratch notes ----------------------------------------------------
+# Working notes written for whoever is reading this tree at the time, not
+# documentation the repo maintains. chat.md explains where the backdrop's
+# frame-time work actually lives (the sushi-buffet draft, not here).
+chat.md
