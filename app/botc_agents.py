@@ -55,7 +55,7 @@ def _persona(name: str) -> str:
     without this they converge on near-identical phrasing and every bluff reads
     the same. The persona says HOW a seat argues -- never what it knows and
     never its alignment; leaking either would hand the table a free read."""
-    line = model_registry.local_personality(name)
+    line = model_registry.seat_personality(name)
     if not line:
         return ""
     return "{}Your manner at the table: {}".format("\n\n", line)

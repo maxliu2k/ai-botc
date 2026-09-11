@@ -94,6 +94,9 @@ OPENROUTER_MODEL_BY_ALIAS = {
     "Haiku": "anthropic/claude-haiku-4.5",
     "Llama": "meta-llama/llama-4-maverick",
 }
+# The eight rainbow seats resolve here too, so the OpenRouter branch finds them
+# without a second lookup path.
+OPENROUTER_MODEL_BY_ALIAS.update(model_registry.RAINBOW_MODEL_BY_ALIAS)
 MODEL_FULL_NAME_BY_ALIAS = {
     "Sol": "GPT-5.6 Sol",
     "Terra": "GPT-5.6 Terra",
@@ -140,6 +143,10 @@ PROVIDER_PIN = {
 REASONING_PIN = {
     "Sol": "medium", "Terra": "medium",
     "Sonnet": "medium", "Opus": "medium", "Fable": "medium",
+    # Qwen3.8 Flash is a reasoning model and the reasoning shares max_tokens with the
+    # answer. Left unpinned at the smaller budgets it spends the lot thinking and
+    # returns an EMPTY string -- measured: 120 tokens produced 0 characters.
+    **{_a: "low" for _a in model_registry.RAINBOW_AGENT_NAMES},
     "Flash": "medium", "Pro": "medium",
     "DeepSeek": "medium", "Kimi": "medium", "GLM": "medium", "Grok": "medium",
     "Spark": "medium",
@@ -751,31 +758,6 @@ async def _call_model_text_once(
     gemini_thinking_budget: Optional[int] = None,
 ) -> str:
     model = model_registry.DEFAULT_AGENT_MODELS[alias]
-    if alias in model_registry.LOCAL_AGENT_NAMES:
-        # Ollama speaks the OpenAI wire format, so the same client works -- but this
-        # branch MUST come before the OpenRouter check below, which would otherwise
-        # capture these aliases whenever an OpenRouter key happens to be present.
-        model = model_registry.LOCAL_MODEL_BY_ALIAS.get(alias, model)
-        # Budgets sized for a frontier model are unaffordable locally: 4,400
-        # tokens at single-digit tokens/sec is a twenty-minute call.
-        max_tokens = min(max_tokens, model_registry.LOCAL_MAX_OUTPUT_TOKENS)
-        LOGGER.info('Calling model alias=%s provider=ollama model=%s max_tokens=%s temperature=%.2f',
-                    alias, model, max_tokens, temperature)
-        client = AsyncOpenAI(api_key='ollama', base_url=model_registry.OLLAMA_BASE_URL,
-                             timeout=model_registry.LOCAL_TIMEOUT)
-        local_kwargs: Dict[str, Any] = {
-            'model': model,
-            'messages': [{'role': 'system', 'content': system_prompt},
-                         {'role': 'user', 'content': user_prompt}],
-            'temperature': temperature,
-            'max_tokens': max_tokens,
-        }
-        if json_schema:
-            # json_object, not json_schema: Ollama's schema enforcement varies by
-            # version, and call_model_json already validates + retries on drift.
-            local_kwargs['response_format'] = {'type': 'json_object'}
-        resp = await client.chat.completions.create(**local_kwargs)
-        return resp.choices[0].message.content or ''
     if alias in model_registry.OPENROUTER_ONLY_AGENT_NAMES and not _use_openrouter_for_llms():
         raise RuntimeError(f"{alias} is configured as an OpenRouter-only model. Set OPENROUTER_API_KEY or add keys/openkey.txt.")
     if _use_openrouter_for_llms():
@@ -966,33 +948,6 @@ async def stream_model_text(
         return text
 
     model = model_registry.DEFAULT_AGENT_MODELS.get(alias)
-    if alias in model_registry.LOCAL_AGENT_NAMES:
-        local_model = model_registry.LOCAL_MODEL_BY_ALIAS.get(alias, model or '')
-        max_tokens = min(max_tokens, model_registry.LOCAL_MAX_OUTPUT_TOKENS)
-        LOGGER.info('Streaming model alias=%s provider=ollama model=%s max_tokens=%s',
-                    alias, local_model, max_tokens)
-        client = AsyncOpenAI(api_key='ollama', base_url=model_registry.OLLAMA_BASE_URL,
-                             timeout=model_registry.LOCAL_TIMEOUT)
-        full = ''
-        try:
-            stream = await client.chat.completions.create(
-                model=local_model,
-                messages=[{'role': 'system', 'content': system_prompt},
-                          {'role': 'user', 'content': user_prompt}],
-                temperature=temperature, max_tokens=max_tokens, stream=True,
-            )
-            async for chunk in stream:
-                try:
-                    delta = chunk.choices[0].delta.content or ''
-                except (IndexError, AttributeError, TypeError):
-                    delta = ''
-                if delta:
-                    full += delta
-                    on_delta(delta)
-            return full
-        except Exception:
-            LOGGER.exception('local streaming failed alias=%s; falling back', alias)
-            return await _fallback()
     if not (_use_openrouter_for_llms() and model is not None):
         return await _fallback()
     model = OPENROUTER_MODEL_BY_ALIAS.get(alias, model)
@@ -1088,6 +1043,11 @@ async def call_model_json(
         effective_max_tokens = 3600
     elif alias == "Kimi":
         effective_max_tokens = 900
+    elif alias in model_registry.RAINBOW_AGENT_NAMES:
+        # Reasoning tokens come out of the same budget, so the 700-token schema calls
+        # (vote, partner pick, night targets) have no room left for the JSON itself.
+        # Floor it: the ceiling only costs what is actually generated.
+        effective_max_tokens = max(max_tokens, 1600)
     else:
         effective_max_tokens = max_tokens
     effective_reasoning_effort = reasoning_effort

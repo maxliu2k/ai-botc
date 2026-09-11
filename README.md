@@ -103,29 +103,14 @@ print('missing:', ' '.join(missing) if missing else 'none')
 "
 ```
 
-## Running local models (Ollama)
+## The rainbow seats
 
-Eight seats run the **same** local model. Duplicating one model rather than
-running eight different ones is deliberate: the weights load once and stay
-resident, instead of Ollama swapping a multi-GB file between every turn.
+Eight seats run the **same** model, `qwen/qwen3.8-flash`, through OpenRouter.
+Running one model eight times rather than eight different ones is the point: it
+leaves persona and private information as the only things separating the seats.
 
-```bash
-ollama pull qwen3.5:9b
-ollama serve
-```
-
-The eight seats are already the default lineup, so pressing **5** deals them.
-Verify the tag against `ollama list`; override with `BOTC_LOCAL_MODEL` if the
-registry names it differently.
-
-### The rainbow table
-
-Seats are named for colours, so the models address each other as "Blue" or
-"Magenta" rather than by a model name that is identical for all eight. Each
-carries a distinct persona -- with the same weights, the same prompt and the
-same temperature, eight seats otherwise converge on near-identical phrasing and
-every bluff reads the same. The persona is the only thing making them play like
-different people.
+They are the default lineup, so pressing **5** deals them. All you need is
+`keys/openkey.txt` (or `OPENROUTER_API_KEY`).
 
 | Seat | Colour | Manner |
 | --- | --- | --- |
@@ -138,48 +123,41 @@ different people.
 | `Purple` | #8b3fd4 | Quiet and watchful |
 | `Magenta` | #d6339c | Contrarian and provocative |
 
+Each seat's colour is its identity throughout the UI -- avatar tile, nametag,
+and the Qwen logo it wears. Supply `app/logos/qwen.png`; without it a seat falls
+back to a text badge.
+
 Personas describe *how* a seat argues, never what it knows and never its
 alignment -- the game deals that. A persona that leaked team information would
 hand the table a free read.
 
-Each seat's colour is its identity throughout the UI: the avatar tile is a dark
-tint of it, the nametag is drawn in it, and the Qwen logo is painted in it via a
-CSS mask (the mask uses the image's alpha as a stencil, so it works whatever
-colours the source file contains).
+### Cost and speed
 
-**Supply `app/logos/qwen.png`.** It is not shipped. Any square image with
-transparency works -- only its alpha channel is used, since the colour comes
-from the mask. Without it each seat falls back to a text badge.
+About **$0.0001-0.0002 per call** ($0.15/M in, $0.47/M out), so a full game runs
+to a few cents. Turns come back in seconds.
 
-### Environment variables
+An earlier version ran these seats against a local Ollama instance. It worked,
+but the arithmetic did not: a ~5,000-token belief grimoire at the single-digit
+tokens/sec an integrated GPU manages is roughly twenty minutes, which put a day
+cycle into the hours. `BOTC_RAINBOW_MODEL` overrides the model if you want to
+point the eight somewhere else.
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `BOTC_LOCAL_MODEL` | `qwen3.5:9b` | Model all eight local seats use |
-| `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | Ollama's OpenAI-compatible endpoint |
-| `BOTC_LOCAL_TIMEOUT` | `1800` | Per-call timeout, seconds |
-| `BOTC_LOCAL_MAX_TOKENS` | `1200` | Output ceiling for local calls |
-| `BOTC_TALK_TIMEOUT` | `90` | Private-talk / discussion call timeout |
-| `BOTC_REFLECT_TIMEOUT` | `240` | Belief-grimoire call timeout |
-| `BOTC_BELIEF_BASE` / `BOTC_BELIEF_PER_SEAT` | `3000` / `200` | Grimoire token ceiling |
-| `BOTC_SKIP_REFLECT` | unset | Set to `1` to disable grimoires entirely |
+### One thing to know about this model
 
-`BOTC_LOCAL_MAX_TOKENS` is applied automatically: callers ask for budgets sized
-for a frontier model (up to 4,400 tokens), which on a CPU at single-digit
-tokens/sec would be a twenty-minute call. Local requests are clamped to it.
+Qwen3.8 Flash is a **reasoning** model, and on OpenRouter the reasoning shares
+`max_tokens` with the answer. Measured: a 120-token call produced **zero
+characters** -- it spent the whole budget thinking and returned an empty string,
+which the strict-JSON path then burns retries on.
 
-**The timeout defaults are tuned for cloud models and will not work locally.** A
-grimoire at a full table is ~5,400 tokens; at single-digit tokens/sec that is
-roughly 18 minutes against a 240-second timeout, so every reflect times out and
-seats play with permanently empty memory. Raise the timeouts, or turn reflects
-off:
+Two guards are in place, so this should not bite you:
 
-```bash
-BOTC_SKIP_REFLECT=1 BOTC_TALK_TIMEOUT=600 BOTC_REFLECT_TIMEOUT=1800 OLLAMA_KEEP_ALIVE=-1 OLLAMA_NUM_PARALLEL=1 uvicorn app.botc_server:app --port 8010
-```
+* the eight aliases are pinned to `reasoning: {effort: "low"}`;
+* `call_model_json` floors their budget at 1,600 tokens, because the tightest
+  schema calls (vote, partner pick, night targets) ask for only 700 and have no
+  room left for the JSON itself once reasoning has taken its share.
 
-Expect a day cycle in tens of minutes with reflects off, and several hours with
-them on. This is an overnight-batch setup, not something to watch live.
+If you point `BOTC_RAINBOW_MODEL` at a non-reasoning model, both guards are
+harmless -- a ceiling only costs the tokens actually generated.
 
 ## Layout
 

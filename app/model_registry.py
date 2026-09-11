@@ -97,38 +97,32 @@ GEMINI_AGENT_NAMES = {
 
 
 # ---------------------------------------------------------------------------
-# Local models (Ollama) -- the rainbow table
+# The rainbow table -- eight seats, one model, via OpenRouter
 # ---------------------------------------------------------------------------
-# Eight seats, all running the SAME local model. Duplicating one model is what
-# makes local play viable on modest hardware: the weights load once and stay
-# resident instead of Ollama swapping a multi-GB file between every turn.
+# All eight run the SAME model. Running one model eight times rather than eight
+# different ones is the point: it isolates persona and private information as the
+# only things that differ between seats.
 #
-# The seats are named for colours, so models address each other as "Blue" or
-# "Magenta" rather than by a model name that is identical for all eight. Each
-# carries a distinct persona: with the same weights, the same prompt, and the
-# same temperature, eight seats converge on near-identical phrasing and their
-# bluffs become trivially spottable. The persona is the only thing making them
-# behave like different players. (Credit to CoolPuzzler's PR for the idea --
-# an earlier version of this file used bare Q1..Q8 with nothing to tell them
-# apart.)
+# They were briefly wired to a local Ollama instance. That worked, but the
+# arithmetic did not: a ~5k-token belief grimoire at the single-digit tokens/sec
+# an integrated GPU manages is roughly twenty minutes, so a day cycle ran into
+# hours. The same model on OpenRouter costs $0.15/M in and $0.47/M out -- cents
+# for a whole game -- and returns in seconds.
+#
+# The seats are named for colours so the models address each other as "Blue" or
+# "Magenta" rather than by a model name identical for all eight. Each carries a
+# distinct persona: with the same weights, prompt and temperature, eight seats
+# converge on near-identical phrasing and their bluffs become trivially
+# spottable. The persona is the only thing making them play like different
+# people. (The idea is CoolPuzzler's; an earlier version used bare Q1..Q8.)
 #
 # Personas describe HOW a seat argues, never WHAT it knows and never its
-# alignment -- the game deals that. A persona that leaked team information
-# would hand the table a free read.
-OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1")
-LOCAL_MODEL_ID = os.environ.get("BOTC_LOCAL_MODEL", "qwen3.5:9b")
+# alignment -- the game deals that. A persona that leaked team information would
+# hand the table a free read.
+RAINBOW_MODEL = os.environ.get("BOTC_RAINBOW_MODEL", "qwen/qwen3.8-flash")
 
-# Generous: a belief grimoire on CPU can legitimately run past ten minutes, and
-# the SDK default (600s) would abort a call that was going to succeed.
-LOCAL_TIMEOUT = float(os.environ.get("BOTC_LOCAL_TIMEOUT", "1800"))
-
-# A local model cannot spend the token budgets sized for a frontier model: a
-# 4,400-token ceiling on a CPU at single-digit tokens/sec is a twenty-minute
-# call. Requests above this are clamped. (Ported from CoolPuzzler's PR.)
-LOCAL_MAX_OUTPUT_TOKENS = int(os.environ.get("BOTC_LOCAL_MAX_TOKENS", "1200"))
-
-# colour: the seat's identity everywhere -- avatar tile, logo tint, nametag.
-LOCAL_IDENTITIES: Dict[str, Dict[str, str]] = {
+# colour: the seat's identity everywhere -- avatar tile, nametag, logo.
+RAINBOW_IDENTITIES: Dict[str, Dict[str, str]] = {
     "Red": {
         "color": "#e6314a",
         "personality": "You are blunt and forward. You push for a decision rather than "
@@ -170,21 +164,24 @@ LOCAL_IDENTITIES: Dict[str, Dict[str, str]] = {
                        "see who folds under pressure, and you distrust easy consensus.",
     },
 }
-
-LOCAL_AGENT_NAMES = set(LOCAL_IDENTITIES)
-LOCAL_MODEL_BY_ALIAS = {a: LOCAL_MODEL_ID for a in LOCAL_IDENTITIES}
-
-
-def local_personality(alias: str) -> str:
-    """Persona line for a local seat; empty string for cloud aliases."""
-    return LOCAL_IDENTITIES.get(alias, {}).get("personality", "")
+RAINBOW_AGENT_NAMES = set(RAINBOW_IDENTITIES)
+RAINBOW_MODEL_BY_ALIAS = {a: RAINBOW_MODEL for a in RAINBOW_IDENTITIES}
 
 
-def local_color(alias: str) -> str:
-    """Rainbow hex for a local seat; empty string for cloud aliases."""
-    return LOCAL_IDENTITIES.get(alias, {}).get("color", "")
+def seat_personality(alias: str) -> str:
+    """Persona line for a rainbow seat; empty string for every other alias."""
+    return RAINBOW_IDENTITIES.get(alias, {}).get("personality", "")
 
 
-# Registered here too so DEFAULT_AGENT_MODELS[alias] resolves for local seats.
-DEFAULT_AGENT_MODELS.update(LOCAL_MODEL_BY_ALIAS)
+def seat_color(alias: str) -> str:
+    """Rainbow hex for a seat; empty string for every other alias."""
+    return RAINBOW_IDENTITIES.get(alias, {}).get("color", "")
+
+
+# Registered in every routing table so the aliases resolve like any cloud seat.
+DEFAULT_AGENT_MODELS.update(RAINBOW_MODEL_BY_ALIAS)
+OPENROUTER_AGENT_MODELS.update(RAINBOW_MODEL_BY_ALIAS)
+# OpenRouter-only: there is no first-party path for these, so a missing key must
+# raise rather than quietly fall through to some other provider.
+OPENROUTER_ONLY_AGENT_NAMES |= RAINBOW_AGENT_NAMES
 AGENT_NAMES = list(DEFAULT_AGENT_MODELS.keys())
