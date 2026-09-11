@@ -300,7 +300,7 @@ function buildCityPlan(ctx) {
       b.kind = 'park'; b.central = true; continue;
     }
     // District assignment
-    if (r < 235) b.district = 'downtown';
+    if (r < 380) b.district = 'downtown';   // 235 -> 380: a wider core of tall towers
     else if (cx > rv.x + 40 && r > 330) b.district = 'industrial';
     else if ((Math.abs(cx) < 42 || Math.abs(cz) < 42) && r < 660) b.district = 'commercial';
     else if (r < 520) b.district = 'midtown';
@@ -438,7 +438,7 @@ function buildCityPlan(ctx) {
 
   // --- Districts summary (for other subsystems and debugging) -----------------
   var districts = [
-    { name: 'downtown',    hint: 'r < 235, tall towers, landmark spots' },
+    { name: 'downtown',    hint: 'r < 380, tall towers, landmark spots' },
     { name: 'commercial',  hint: 'along the two central avenues out to r 660' },
     { name: 'midtown',     hint: '235 < r < 520' },
     { name: 'industrial',  hint: 'east bank of the river, low wide sheds' },
@@ -3509,7 +3509,12 @@ function buildStreetLife(ctx){
   scene.add(reflMesh);
 
   // ================= TRAFFIC — 240 agents, two Points sharing slot indices =================
-  const NCAR=900, agents=[];   // busy city traffic; all instanced (1 draw call each), position update throttled
+  // 300, down from 900. Instancing means this was never about draw calls -- it is one
+  // either way -- but every car is a simulated agent whose matrix is rewritten and
+  // re-uploaded each update, and 900 sets of body + headlight geometry is a lot of vertex
+  // work for traffic seen from a rooftop's distance. At a third the count the streets still
+  // read as moving; the GPU saving is under this machine's measurement noise, the CPU one is not.
+  const NCAR=300, agents=[];   // instanced (1 draw call each), position update throttled
   const headArr=new Float32Array(NCAR*3), tailArr=new Float32Array(NCAR*3);
   const headCol=new Float32Array(NCAR*3), tailCol=new Float32Array(NCAR*3);
 
@@ -5344,7 +5349,7 @@ function initCity3D() {
     // render scale it cannot affect framing, centering or sharpness. The orbit takes ~160s per
     // revolution, so even single-digit rates read as smooth motion. Measured: the cap holds
     // (15 -> 15.1fps actual), so this number is real, not aspirational.
-    var BACKDROP_FPS = 30;   // user's call: smoothness over the ~14% CPU it costs (scales ~linearly)
+    var BACKDROP_FPS = 60;   // affordable now the traffic count is a third of what it was
     var last = 0, lastFrame = 0, FRAME_MS = 1000 / BACKDROP_FPS;
     (function tick(ts) {
       requestAnimationFrame(tick);
