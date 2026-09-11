@@ -4646,6 +4646,191 @@ function _adaptPlanForStreetLife(ctx) {
 // outskirts filled with low sprawl, forest, and distant hills so the horizon has
 // depth instead of a bare edge. All read from plan; deterministic.
 // ===========================================================================
+// ============================================================================
+// buildAirport(ctx) -- a lit field out past the sprawl, with one departure every
+// ~12s climbing over the skyline. Ported verbatim from the sushi-buffet draft;
+// it depends only on ctx.THREE / ctx.scene / ctx.updates.
+// ============================================================================
+function buildAirport(ctx) {
+  var THREE = ctx.THREE, group = new THREE.Group();
+  group.name = 'airport';
+  ctx.scene.add(group);
+
+  /* Where the field sits decides everything about how a departure reads, because the
+     plane always flies AT the city - so the airport's bearing from downtown is also the
+     direction the aircraft crosses the frame.
+
+     Two things fix it. The street grid reaches +-860 and the highway ring sits at 880, so
+     the tarmac has to be past 900 or it lands in the middle of a block. And the choice
+     camera stands out past downtown looking back in, which means the airport wants to be
+     roughly opposite it - far side of the city, so the climb-out comes over the skyline
+     and toward the lens rather than away into the dark.
+
+     The bearing keeps the field on the choice camera's LEFT, which is what makes a
+     departure cross the frame left to right - measured with the airprobe below rather
+     than reasoned about, because the first attempt at reasoning it out put the airport on
+     the wrong side and reversed the flight.
+
+     R comes in from 1644 to 1300. Out at 1644 the aircraft was a speck against the
+     horizon haze and the field's lights never cleared the buildings from the tower's own
+     camera; 1300 is the closest it can sit on this bearing and still clear both the
+     street grid (+-860) and the ring road (880) - the runway is 520 long, so its near
+     threshold has to stay off the blocks - while leaving about fifty units of beach
+     between that threshold and the water. The climb-out crosses over downtown at a few
+     hundred feet, which is what puts it in shot from the dial when the orbit brings that
+     quarter round. */
+  var R = 1300, BEARING = -0.717;             // radians, measured from +x toward +z
+  var AX = Math.cos(BEARING) * R, AZ = Math.sin(BEARING) * R;
+  // Runway heading: straight at the city centre, so departures cross the skyline.
+  var hx = -AX, hz = -AZ;
+  var hl = Math.hypot(hx, hz) || 1;
+  hx /= hl; hz /= hl;
+  var heading = Math.atan2(hx, hz);
+
+  var RW_LEN = 520, RW_W = 34;
+
+  // ---- tarmac -------------------------------------------------------------
+  var strip = new THREE.Mesh(
+    new THREE.BoxGeometry(RW_W, 1.2, RW_LEN),
+    new THREE.MeshLambertMaterial({ color: 0x14161a }));
+  strip.position.set(AX, 0.6, AZ);
+  strip.rotation.y = heading;
+  strip.name = 'airportStrip';
+  group.add(strip);
+
+  // ---- every light on the field, in one instanced mesh ---------------------
+  var pts = [], cols = [];
+  var C_EDGE = new THREE.Color(0xffd9a0), C_THRESH = new THREE.Color(0x66ff88),
+      C_END = new THREE.Color(0xff5b4a), C_TERM = new THREE.Color(0xfff0cf);
+  var cosH = Math.cos(heading), sinH = Math.sin(heading);
+  function place(fwd, side, y, col) {
+    // runway-local (along, across) -> world
+    pts.push([AX + sinH * fwd + cosH * side, y, AZ + cosH * fwd - sinH * side]);
+    cols.push(col);
+  }
+  for (var d = -RW_LEN / 2; d <= RW_LEN / 2; d += 26) {
+    place(d, RW_W / 2 + 3, 2.2, C_EDGE);
+    place(d, -(RW_W / 2 + 3), 2.2, C_EDGE);
+  }
+  for (var t2 = -RW_W / 2; t2 <= RW_W / 2; t2 += 9) {
+    place(-RW_LEN / 2 - 6, t2, 2.2, C_THRESH);   // threshold, where a roll begins
+    place(RW_LEN / 2 + 6, t2, 2.2, C_END);       // far end
+  }
+  // a terminal apron off to the side
+  for (var q = 0; q < 26; q++) {
+    place(-RW_LEN / 2 + 40 + (q % 13) * 22, (q < 13 ? 1 : 1.35) * (RW_W / 2 + 60), 6 + (q % 3) * 4, C_TERM);
+  }
+
+  var lightGeo = new THREE.BoxGeometry(3.2, 3.2, 3.2);
+  var lights = new THREE.InstancedMesh(lightGeo,
+    new THREE.MeshBasicMaterial({ toneMapped: false }), pts.length);
+  var o = new THREE.Object3D();
+  for (var i = 0; i < pts.length; i++) {
+    o.position.set(pts[i][0], pts[i][1], pts[i][2]);
+    o.rotation.set(0, 0, 0); o.scale.set(1, 1, 1); o.updateMatrix();
+    lights.setMatrixAt(i, o.matrix);
+    lights.setColorAt(i, cols[i]);
+  }
+  lights.instanceMatrix.needsUpdate = true;
+  if (lights.instanceColor) lights.instanceColor.needsUpdate = true;
+  lights.name = 'airportLights';
+  group.add(lights);
+
+  // terminal block, so the lights have something to belong to
+  var term = new THREE.Mesh(new THREE.BoxGeometry(150, 26, 46),
+    new THREE.MeshLambertMaterial({ color: 0x1b1e24 }));
+  term.position.set(AX + cosH * (RW_W / 2 + 62), 13, AZ - sinH * (RW_W / 2 + 62));
+  term.rotation.y = heading;
+  group.add(term);
+
+  // ---- the aircraft: one object, reused for every departure -----------------
+  var plane = new THREE.Group();
+  plane.name = 'airportPlane';
+  var body = new THREE.Mesh(new THREE.BoxGeometry(4.4, 4.4, 20),
+    new THREE.MeshLambertMaterial({ color: 0x23262c }));
+  plane.add(body);
+  var wing = new THREE.Mesh(new THREE.BoxGeometry(30, 1.4, 5.4),
+    new THREE.MeshLambertMaterial({ color: 0x23262c }));
+  wing.position.z = 1; plane.add(wing);
+  var tail = new THREE.Mesh(new THREE.BoxGeometry(1.4, 8, 5),
+    new THREE.MeshLambertMaterial({ color: 0x23262c }));
+  tail.position.set(0, 5, 8.5); plane.add(tail);
+
+  function navLight(x, colour) {
+    var m = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 2.2),
+      new THREE.MeshBasicMaterial({ color: colour, toneMapped: false }));
+    m.position.set(x, 0, 1);
+    plane.add(m);
+    return m;
+  }
+  navLight(-15.6, 0xff3322);            // port
+  navLight(15.6, 0x33ff55);             // starboard
+  var strobe = navLight(0, 0xffffff);   // the one that blinks
+  strobe.position.set(0, 3, -9);
+
+  plane.visible = false;
+  group.add(plane);
+  // Published for the airprobe below: which way a departure actually crosses the frame is
+  // a question about this object's world position over time, and guessing at it from the
+  // camera solve on paper got the answer backwards once already.
+  ctx.airportPlane = plane;
+  ctx.airportAt = { x: AX, z: AZ, heading: heading };
+
+  /* Departures. The aircraft rolls, rotates, climbs and is put away again; `phase` is
+     seconds since this departure began, and everything is a function of it. Headings vary
+     so the same flight is not flown over and over - a straight-out climb and two banked
+     turns, picked per departure. */
+  var GAP = 12, ROLL = 6.2, CLIMB = 26;
+  var wait = 3.5, phase = -1, bank = 0;
+
+  ctx.updates.push(function (t, dt) {
+    var d = (dt > 0 && dt < 0.5) ? dt : 0.016;
+
+    if (phase < 0) {
+      wait -= d;
+      if (wait > 0) return;
+      phase = 0;
+      bank = [-0.42, 0, 0.42][(Math.random() * 3) | 0];
+      plane.visible = true;
+    }
+
+    phase += d;
+
+    // Along-runway distance: accelerating roll, then a constant climb-out speed.
+    var along, up, pitch;
+    if (phase < ROLL) {
+      var u = phase / ROLL;
+      along = -RW_LEN / 2 + u * u * RW_LEN;      // quadratic: slow start, fast rotate
+      up = 3;
+      pitch = 0;
+    } else {
+      var c = phase - ROLL;
+      along = RW_LEN / 2 + c * 150;
+      up = 3 + c * c * 7 + c * 26;               // rotate then settle into a climb
+      pitch = Math.min(0.30, c * 0.35);
+    }
+
+    // Banked departures curve away from the runway centreline as they climb.
+    var side = (phase < ROLL) ? 0 : bank * Math.pow(phase - ROLL, 1.7) * 12;
+
+    plane.position.set(AX + sinH * along + cosH * side, up, AZ + cosH * along - sinH * side);
+    plane.rotation.set(-pitch, heading + bank * Math.min(1, (phase - ROLL) / 6), bank * 0.5);
+
+    // Strobe: a double flash about once a second, the way real anti-collision lights go.
+    var f = (phase % 1.1) / 1.1;
+    strobe.visible = (f < 0.045) || (f > 0.10 && f < 0.145);
+
+    if (phase > ROLL + CLIMB) {
+      plane.visible = false;
+      phase = -1;
+      wait = GAP * (0.75 + Math.random() * 0.5);   // a dozen seconds, give or take
+    }
+  });
+
+  return group;
+}
+
+
 function buildEnvirons(ctx) {
   var THREE = ctx.THREE || (typeof window !== 'undefined' && window.THREE);
   if (!THREE) return;
@@ -4791,6 +4976,64 @@ function buildEnvirons(ctx) {
     }
     mesh.instanceMatrix.needsUpdate = true; if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.name = 'outskirtsSprawl'; group.add(mesh);
+
+    /* Lit windows among them, thinning out towards the rim.
+
+       Without these the lit city stopped at a hard line: downtown glowed, the belt
+       around it was pitch dark, and the join read as the edge of the model rather than
+       the edge of a city. (Ported from the sushi-buffet draft.)
+
+       DENSITY carries the fade, not brightness. A light that dims with distance still
+       marks a boundary when the dimming stops; fewer and fewer lights simply run out.
+       Quadratic in the normalised distance, so it falls away quickly just outside the
+       city and leaves a long sparse tail at the rim. Brightness follows a little way
+       behind, enough that the far ones sit back without going grey.
+
+       Positions are jittered off the building centres rather than placed on them: one
+       light per box on a 46-unit grid reads as a grid, which is the single thing the
+       sprawl is built to avoid. */
+    (function sprawlLights() {
+      var pts = [], WPAL = [0xffd9a0, 0xffc98a, 0xfff0cf, 0xd6dcff];
+      for (var s2 = 0; s2 < spots.length; s2++) {
+        var sx = spots[s2][0], sz = spots[s2][1];
+        var tt = Math.min(1, Math.max(0, (Math.hypot(sx, sz) - rIn) / (rOut - rIn)));
+        var near = 1 - tt;
+        if (rand() > 0.55 * near * near) continue;
+        var many = 1 + ((rand() < 0.34) ? 1 : 0);
+        for (var k2 = 0; k2 < many; k2++) {
+          pts.push([sx + (rand() - 0.5) * 30, 5 + rand() * 17, sz + (rand() - 0.5) * 30, near]);
+        }
+      }
+      if (!pts.length) return;
+      var lm = new THREE.InstancedMesh(new THREE.BoxGeometry(3.4, 3.4, 3.4),
+        new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0 }),
+        pts.length);
+      var o2 = new THREE.Object3D(), c2 = new THREE.Color();
+      for (var i2 = 0; i2 < pts.length; i2++) {
+        o2.position.set(pts[i2][0], pts[i2][1], pts[i2][2]);
+        o2.rotation.set(0, 0, 0); o2.scale.set(1, 1, 1); o2.updateMatrix();
+        lm.setMatrixAt(i2, o2.matrix);
+        c2.setHex(WPAL[(rand() * WPAL.length) | 0]).multiplyScalar(0.42 + 0.58 * pts[i2][3]);
+        lm.setColorAt(i2, c2);
+      }
+      lm.instanceMatrix.needsUpdate = true;
+      if (lm.instanceColor) lm.instanceColor.needsUpdate = true;
+      lm.name = 'sprawlLights';
+      group.add(lm);
+      /* Off in daylight, and skipped entirely rather than drawn at zero -- a transparent
+         instanced mesh at opacity 0 still costs a draw call and a blend pass.
+
+         The draft read ctx.state.night directly; this build exposes night as ctx.night(),
+         a boolean, so the crossfade is done here with the same frame-rate independent
+         lerp bbStep uses rather than snapping the whole belt on at dusk. */
+      var lit = 0;
+      if (ctx && ctx.updates && ctx.updates.push) ctx.updates.push(function (t2, dt) {
+        var want = (typeof ctx.night === 'function' && ctx.night()) ? 1 : 0;
+        lit += (want - lit) * Math.min(1, (dt || 0.016) * 3);
+        lm.material.opacity = lit;
+        lm.visible = lit > 0.02;
+      });
+    })();
   })();
 
   // ---- forest: DENSE instanced trees in the outer land ring + among the sprawl ----
@@ -4925,6 +5168,7 @@ function initCity3D() {
     _adaptPlanForStreetLife(ctx);
     buildStreetLife(ctx);
     buildEnvirons(ctx);              // ocean + river + forest/hills/sprawl horizon
+    buildAirport(ctx);               // lit field past the sprawl, one departure every ~12s
     var sky = buildSky(ctx);
     buildClocktower(ctx);
     setupCamera(ctx);
