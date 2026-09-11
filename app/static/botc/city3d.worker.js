@@ -3014,7 +3014,9 @@ function buildSky(ctx) {
   });
   const moonSprite = new THREE.Sprite(moonMat);
   moonSprite.position.copy(moonDir).multiplyScalar(DOME_R * 0.90);
-  moonSprite.scale.setScalar(DOME_R * 0.135);
+  // Narrowing the lens from 72 to 55 magnifies everything by tan(36)/tan(27.5) = 1.40,
+  // so the moon has to come down by about the same factor or it balloons.
+  moonSprite.scale.setScalar(DOME_R * 0.10);
   moonSprite.renderOrder = -90;
   group.add(moonSprite);
   disposables.push(moonTex, moonMat);
@@ -3893,7 +3895,8 @@ function towerSpec() {
       // is solved so alignWorldR world units on the dial face project to the
       // token-centre ring (board R - TOK px), and a view offset pins the dial
       // centre onto the board centre. No fixed height/fraction constants left.
-      fovDeg: 72,
+      fovDeg: 55,                // an ordinary lens. 72 put things at the frame edge,
+                                // which is exactly where a wide lens stretches worst.
       near: 1,
       far: 4200,
       periodSec: 160,          // one full orbit — the tower turns in lock-step
