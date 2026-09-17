@@ -134,7 +134,8 @@ def _clip(text: Any, limit: int) -> str:
 _ACTION_BRIEF = {
     "poison": "Choose one player to POISON tonight (their ability malfunctions).",
     "protect": "Choose one player to PROTECT from the Demon tonight (not yourself).",
-    "kill": "As the Demon, choose one player to KILL tonight.",
+    "kill": ("As the Demon, choose one player to KILL tonight. You may choose YOURSELF: "
+             "that is the star-pass, and a Minion becomes the Imp in your place."),
     "fortune_teller": "Choose TWO players to check; you will learn whether the Demon is among them.",
     "butler": "Choose your MASTER; tomorrow you may only vote if your Master votes.",
     "ravenkeeper": "You died tonight. Choose one player whose true character you will learn.",

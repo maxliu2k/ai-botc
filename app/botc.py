@@ -122,7 +122,7 @@ _CHARACTER_LIST: List[CharacterDef] = [
                  reminders=("Red Herring",)),
     CharacterDef("undertaker", "Undertaker", TEAM_TOWNSFOLK,
                  "Each night*, you learn which character died by execution today.",
-                 otherNight=28, otherNightReminder="Show the character token of the executed player.",
+                 otherNight=55, otherNightReminder="Show the character token of the executed player.",
                  reminders=("Died Today",)),
     CharacterDef("monk", "Monk", TEAM_TOWNSFOLK,
                  "Each night*, choose a player (not yourself): they are safe from the Demon tonight.",
@@ -130,7 +130,7 @@ _CHARACTER_LIST: List[CharacterDef] = [
                  reminders=("Safe",)),
     CharacterDef("ravenkeeper", "Ravenkeeper", TEAM_TOWNSFOLK,
                  "If you die at night, you are woken to choose a player: you learn their character.",
-                 otherNight=26, otherNightReminder="If they died tonight: they point to a player; show that character token."),
+                 otherNight=52, otherNightReminder="If they died tonight: they point to a player; show that character token."),
     CharacterDef("virgin", "Virgin", TEAM_TOWNSFOLK,
                  "The 1st time you are nominated, if the nominator is a Townsfolk, they are executed immediately.",
                  reminders=("No Ability",)),
@@ -164,7 +164,11 @@ _CHARACTER_LIST: List[CharacterDef] = [
                  reminders=("Poisoned",)),
     CharacterDef("spy", "Spy", TEAM_MINION,
                  "Each night, you see the Grimoire. You might register as good & as a Townsfolk or Outsider, even if dead.",
-                 firstNight=18, otherNight=14,
+                 # 49 / 68: the Spy goes LAST on both nights, after the Butler. It matters --
+                 # earlier and the Grimoire it is shown has none of that night's info tokens on
+                 # it yet (Washerwoman/Librarian/Investigator markers, the Fortune Teller's two
+                 # picks, the Butler's master), and on later nights it has not seen the kill.
+                 firstNight=49, otherNight=68,
                  firstNightReminder="Show the Grimoire for as long as the Spy needs.",
                  otherNightReminder="Show the Grimoire for as long as the Spy needs."),
     CharacterDef("scarletwoman", "Scarlet Woman", TEAM_MINION,

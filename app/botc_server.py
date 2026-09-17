@@ -317,7 +317,13 @@ def _night_action_request(game: "botc.BotcGame", seat: int):
     if action == "butler":
         return ("butler", others, 1)
     if action == "kill":               # Imp
-        return ("kill", others, 1)
+        # The Imp's own seat is IN the list. Killing yourself is the star-pass ("If you
+        # kill yourself this way, a Minion becomes the Imp"), and it is a read-dependent
+        # decision the demon should get to make -- dodging a Slayer claim, or handing the
+        # demonhood to a Minion nobody suspects. Excluding the seat did not just fail to
+        # implement it, it told the model the move was illegal: the prompt renders this
+        # list as "Players you may target".
+        return ("kill", living, 1)
     if char == "ravenkeeper" and not p.alive:   # wakes only on its own night death
         return ("ravenkeeper", [i for i in range(game.seat_count) if i != seat], 1)
     return None
