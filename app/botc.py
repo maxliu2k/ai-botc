@@ -1734,13 +1734,6 @@ def tally_nomination(game: BotcGame, nominee: int, raw_votes: Dict[int, bool],
         if p.character == "butler" and not game.is_impaired(p):
             if master is None or not raw_votes.get(master, False):
                 continue  # the Butler may only vote when its Master votes
-            # ...and only if the Master's hand is already up when the Butler's would go up.
-            # Votes are cast simultaneously now, but the count still runs clockwise from the
-            # nominee's left, so a Master who comes AFTER the Butler in that order hasn't
-            # committed yet — the Butler had nothing to follow, and the vote doesn't count.
-            order = game.voting_order(nominee)
-            if master in order and voter in order and order.index(master) > order.index(voter):
-                continue
         valid.append(voter)
     for voter in valid:  # spend ghost votes (a raised dead hand is gone for good)
         if not game.player(voter).alive:
