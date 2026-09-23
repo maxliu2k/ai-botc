@@ -37,7 +37,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import avalon, botc, botc_agents
+from . import avalon, botc, botc_agents, model_registry
 
 LOGGER = logging.getLogger("botc.server")
 
@@ -257,10 +257,8 @@ async def tts_voices() -> JSONResponse:
     return JSONResponse({"haveKey": bool(_eleven_key()), "libraryCount": len(m),
                          "byModel": by_model, "matched": matched})
 
-# Local (Ollama) seats -- eight seats, one shared model. No LOGO entry on purpose:
-# there is no Qwen logo file, and the client already degrades a missing logo to a
-# text badge, which is honest. Drop app/logos/qwen.png in and add a LOGO entry if
-# you want art. Distinct COLORs keep the seats visually separable.
+# Rainbow seats -- eight seats, one shared model (BOTC_RAINBOW_MODEL). Their logo follows
+# that model's provider (see _rainbow_logo); distinct COLORs keep the seats separable.
 ROSTER_ALIAS.update({"Red": "Red", "Orange": "Orange", "Yellow": "Yellow", "Green": "Green", "Cyan": "Cyan", "Blue": "Blue", "Purple": "Purple", "Magenta": "Magenta"})
 
 # 11 AIs by default; Trouble Brewing supports 5..15 seats.
@@ -1666,9 +1664,20 @@ async def ws(websocket: WebSocket) -> None:
         STATE["clients"].discard(websocket)
 
 
+# OpenRouter provider prefix -> file in app/logos. An unknown provider gets no logo, and the
+# client falls back to a text badge rather than showing the wrong company's mark.
+_PROVIDER_LOGO = {"meta": "llama", "qwen": "qwen", "google": "gemini", "openai": "gpt",
+                  "anthropic": "claude", "deepseek": "deepseek", "moonshotai": "kimi",
+                  "z-ai": "glm", "x-ai": "grok"}
+
+
+def _rainbow_logo() -> str:
+    return _PROVIDER_LOGO.get(model_registry.RAINBOW_MODEL.split("/", 1)[0].lstrip("~"), "")
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
-    return HTMLResponse(_INDEX_HTML)
+    return HTMLResponse(_INDEX_HTML.replace("__RAINBOW_LOGO__", _rainbow_logo()))
 
 
 # --------------------------------------------------------------------------
@@ -2775,7 +2784,7 @@ const TXTCOL={townsfolk:'#204a80',outsider:'#0b6151',minion:'#8a430a',demon:'#96
 // too long to be readable, e.g. the nomination bar.
 const ALIAS={'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cyan':'Cyan','Blue':'Blue','Purple':'Purple','Magenta':'Magenta','GPT-5.6 Sol':'Sol','GPT-5.6 Terra':'Terra','Claude Sonnet 5':'Sonnet','Claude Opus 5':'Opus','Claude Fable 5':'Fable','Gemini 3.6 Flash':'Flash','Gemini 3.1 Pro (Preview)':'Pro','DeepSeek V4 Pro':'DeepSeek','Kimi K3':'Kimi','Muse Spark 1.1':'Spark','GLM 5.2':'GLM','Grok 4.5':'Grok'};
 const aliasOf=nm=>ALIAS[nm]||nm||'?';
-const LOGO={'Red':'qwen','Orange':'qwen','Yellow':'qwen','Green':'qwen','Cyan':'qwen','Blue':'qwen','Purple':'qwen','Magenta':'qwen','GPT-5.6 Sol':'gpt','GPT-5.6 Terra':'gpt','Claude Sonnet 5':'claude','Claude Opus 5':'claude','Claude Fable 5':'claude','Gemini 3.6 Flash':'gemini','Gemini 3.1 Pro (Preview)':'gemini','DeepSeek V4 Pro':'deepseek','Kimi K3':'kimi','GLM 5.2':'glm','Grok 4.5':'grok','Muse Spark 1.1':'llama'};
+const LOGO={'Red':'__RAINBOW_LOGO__','Orange':'__RAINBOW_LOGO__','Yellow':'__RAINBOW_LOGO__','Green':'__RAINBOW_LOGO__','Cyan':'__RAINBOW_LOGO__','Blue':'__RAINBOW_LOGO__','Purple':'__RAINBOW_LOGO__','Magenta':'__RAINBOW_LOGO__','GPT-5.6 Sol':'gpt','GPT-5.6 Terra':'gpt','Claude Sonnet 5':'claude','Claude Opus 5':'claude','Claude Fable 5':'claude','Gemini 3.6 Flash':'gemini','Gemini 3.1 Pro (Preview)':'gemini','DeepSeek V4 Pro':'deepseek','Kimi K3':'kimi','GLM 5.2':'glm','Grok 4.5':'grok','Muse Spark 1.1':'llama'};
 // Per-model accent colours (brand-tuned).
 const COLOR={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c','GPT-5.6 Sol':'#ffffff','GPT-5.6 Terra':'#ffd23b','Claude Sonnet 5':'#b5651d','Claude Opus 5':'#ff6200','Claude Fable 5':'#ef6a4d','Gemini 3.6 Flash':'#4285F4','Gemini 3.1 Pro (Preview)':'#111d52','DeepSeek V4 Pro':'#adefff','Kimi K3':'#37c24a','GLM 5.2':'#6d2342','Grok 4.5':'#000000','Muse Spark 1.1':'#e93ae9'};
 const colorOf=m=>COLOR[m]||'#7a5a3a';
