@@ -129,12 +129,25 @@ async def _voice_map() -> Dict[str, str]:
     return m or cached or {}
 
 
-async def _voice_for(model_name: str) -> str:
-    m = await _voice_map()
+def _named_voice(m: Dict[str, str], model_name: str) -> str:
+    """A colour seat's assigned premade voice. Library names read "Adam - Dominant, Firm",
+    so match on the first name; "" if the seat has none or the voice isn't in the library."""
+    first = model_registry.seat_voice(model_name).strip().lower()
+    if not first:
+        return ""
+    return next((vid for name, vid in m.items() if name == first or name.startswith(first + " -")), "")
+
+
+def _resolve_voice(m: Dict[str, str], model_name: str) -> str:
     alias = ROSTER_ALIAS.get(model_name, model_name)
-    return (m.get((alias or "").strip().lower())
+    return (_named_voice(m, model_name)
+            or m.get((alias or "").strip().lower())
             or m.get((model_name or "").strip().lower())
-            or _TTS_FALLBACK_VOICE)
+            or "")
+
+
+async def _voice_for(model_name: str) -> str:
+    return _resolve_voice(await _voice_map(), model_name) or _TTS_FALLBACK_VOICE
 
 
 def _eleven_tts(key: str, voice_id: str, text: str) -> bytes:
@@ -251,9 +264,8 @@ async def st_costs_reset() -> JSONResponse:
 async def tts_voices() -> JSONResponse:
     """Diagnostics: the resolved model→voice mapping and which models matched a library voice."""
     m = await _voice_map()
-    by_model = {name: (m.get(ROSTER_ALIAS.get(name, name).strip().lower()) or _TTS_FALLBACK_VOICE)
-                for name in ROSTER_ALIAS}
-    matched = {name: bool(m.get(ROSTER_ALIAS.get(name, name).strip().lower())) for name in ROSTER_ALIAS}
+    by_model = {name: (_resolve_voice(m, name) or _TTS_FALLBACK_VOICE) for name in ROSTER_ALIAS}
+    matched = {name: bool(_resolve_voice(m, name)) for name in ROSTER_ALIAS}
     return JSONResponse({"haveKey": bool(_eleven_key()), "libraryCount": len(m),
                          "byModel": by_model, "matched": matched})
 

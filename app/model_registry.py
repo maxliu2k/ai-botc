@@ -125,41 +125,49 @@ RAINBOW_MODEL = os.environ.get("BOTC_RAINBOW_MODEL", "qwen/qwen3.8-flash")
 RAINBOW_IDENTITIES: Dict[str, Dict[str, str]] = {
     "Red": {
         "color": "#e6314a",
+        "voice": "Adam",
         "personality": "You are blunt and forward. You push for a decision rather than "
                        "letting a day drift, and you say plainly who you suspect and why.",
     },
     "Orange": {
         "color": "#ef7f1a",
+        "voice": "Jessica",
         "personality": "You are warm and talkative. You draw quiet players out with direct "
                        "questions and you notice who is avoiding being pinned down.",
     },
     "Yellow": {
         "color": "#e3c317",
+        "voice": "Laura",
         "personality": "You are cheerful and a little scattered, but you remember exactly what "
                        "people claimed and you bring up old contradictions at awkward moments.",
     },
     "Green": {
         "color": "#3aad4e",
+        "voice": "Brian",
         "personality": "You are steady and evidence-driven. You weigh what has actually been "
                        "shown over what sounds convincing, and you resist bandwagons.",
     },
     "Cyan": {
         "color": "#17aebc",
+        "voice": "Alice",
         "personality": "You are precise and a little cold. You reason out loud in clear steps "
                        "and you ask for specifics whenever someone is vague.",
     },
     "Blue": {
         "color": "#3070d4",
+        "voice": "Daniel",
         "personality": "You are calm and organised. You summarise the table's state, keep track "
                        "of who has not spoken, and try to structure the day.",
     },
     "Purple": {
         "color": "#8b3fd4",
+        "voice": "Lily",
         "personality": "You are quiet and watchful. You speak rarely and briefly, but when you "
                        "do you commit hard to a read and defend it.",
     },
     "Magenta": {
         "color": "#d6339c",
+        "voice": "Callum",
         "personality": "You are contrarian and provocative. You argue the unpopular position to "
                        "see who folds under pressure, and you distrust easy consensus.",
     },
@@ -171,6 +179,11 @@ RAINBOW_MODEL_BY_ALIAS = {a: RAINBOW_MODEL for a in RAINBOW_IDENTITIES}
 def seat_personality(alias: str) -> str:
     """Persona line for a rainbow seat; empty string for every other alias."""
     return RAINBOW_IDENTITIES.get(alias, {}).get("personality", "")
+
+
+def seat_voice(alias: str) -> str:
+    """First name of the ElevenLabs premade voice for a colour seat (e.g. "Adam"), or ""."""
+    return RAINBOW_IDENTITIES.get(alias, {}).get("voice", "")
 
 
 def seat_color(alias: str) -> str:
