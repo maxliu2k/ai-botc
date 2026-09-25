@@ -394,7 +394,9 @@ def emit_transient(kind: str, **payload: Any) -> None:
 # snapshot the interactive game + its full event log to disk on every persistent
 # change and reload it on startup, so a restart resumes exactly where it left off.
 # --------------------------------------------------------------------------
-_SAVE_PATH = Path(__file__).resolve().parent / ".botc_autosave.json"
+# BOTC_AUTOSAVE lets a second server (e.g. a scripted test game) keep its own save
+# instead of overwriting the live game's.
+_SAVE_PATH = Path(os.environ.get("BOTC_AUTOSAVE") or Path(__file__).resolve().parent / ".botc_autosave.json")
 
 
 def _persist() -> None:

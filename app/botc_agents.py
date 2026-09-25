@@ -81,7 +81,11 @@ def _persona(name: str) -> str:
     line = model_registry.seat_personality(name)
     if not line:
         return ""
-    return "{}Your manner at the table: {}".format("\n\n", line)
+    # Framed as a tendency: labelled "your manner" it was performed in EVERY line ("sorry, I
+    # zoned out", "state the exact wording"), which reads as a caricature, not a person.
+    return ("\n\nYour temperament (a tendency, not a script): {} Let it show over the course "
+            "of the game, not in every line. Never announce it, never reuse the wording of this "
+            "description, and don't repeat the same move or tic turn after turn.").format(line)
 
 # How the seats should SOUND. Without this they narrate their own reasoning like a report
 # ("Based on the available information, I assess that...") instead of talking like someone
@@ -96,6 +100,11 @@ VOICE = (
     "hedge like a chatbot ('Based on the available information...', 'As an AI...'); just say "
     "the thing. Banter and needle each other — a real table is social, not a courtroom — but "
     "every line should still do work for your alignment."
+    "\n\nDON'T SOUND SCRIPTED: never open the way you opened your last lines (they are in "
+    "your_last_lines), and don't pick up other players' pet phrases — say it your own way. Ask "
+    "at most ONE question, and only when you actually want that answer. Don't close by listing "
+    "who hasn't spoken or asking the table where everyone is landing; the Storyteller runs the "
+    "floor. It's fine to make your point and stop. One short paragraph, no line breaks."
 )
 
 
@@ -473,6 +482,10 @@ def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
         "execution_threshold": obs["execution_threshold"],
         "on_the_block": obs["on_the_block"],
         "nominations_today": obs["nominations_today"],
+        # This seat's own last few public lines, so "don't open the way you did last time"
+        # has something concrete to check against.
+        "your_last_lines": [e["text"] for e in game.state.public_log
+                            if e.get("speaker_id") == player_id][-4:],
         # The FULL day's public log (current day only) — within a day the seat reasons
         # from the raw discussion, not a digest; the digest (beliefs) is for cross-day.
         "today_log": [
