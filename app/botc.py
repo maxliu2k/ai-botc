@@ -730,6 +730,51 @@ class BotcGame:
         self.state.executions_history.append(rec)
         return rec
 
+    # ---- Storyteller-mode records -------------------------------------------
+    # In ST mode the grimoire is edited by hand, so nothing wrote these histories: every seat's
+    # context said "no deaths, no nominations, nobody on the block" all game. These log what the
+    # Storyteller did, with no rulings of their own.
+    def st_log_death(self, seat: int, cause: str) -> None:
+        """Record a death the ST applied (st_set_alive already flipped the seat). Unlike
+        record_death there is no Scarlet Woman side effect: in ST mode that's the ST's call."""
+        p = self.player(seat)
+        self.state.deaths_history.append({
+            "phase": self.state.current_phase, "day_number": self.state.day_number,
+            "night_number": self.state.night_number, "player_id": seat, "name": p.name, "cause": cause,
+        })
+        if cause == "execution":
+            self.record_execution(seat)
+
+    def st_unlog_death(self, seat: int) -> None:
+        """The ST revived a seat (usually a misclick): drop its latest recorded death."""
+        deaths = self.state.deaths_history
+        for i in range(len(deaths) - 1, -1, -1):
+            if deaths[i].get("player_id") == seat:
+                if deaths.pop(i).get("cause") == "execution":
+                    ex = self.state.executions_history
+                    for j in range(len(ex) - 1, -1, -1):
+                        if ex[j].get("player_id") == seat:
+                            ex.pop(j)
+                            break
+                return
+
+    def st_record_nomination(self, nominator: int, nominee: int, voters: List[int],
+                             on_block: bool) -> Dict[str, Any]:
+        """Record a nomination the ST ran: who nominated whom, the raised hands, and whether
+        the ST put the nominee on the block (Mark) or not (Close)."""
+        st = self.state
+        self.player(nominator), self.player(nominee)          # validate both seats
+        hands = sorted({int(v) for v in voters})
+        st.nominators_used.add(nominator)
+        st.nominees_used.add(nominee)
+        rec = {"day": st.day_number, "nominator": nominator, "nominee": nominee, "yes": len(hands),
+               "voters": hands, "threshold": self.execution_threshold(), "on_block": bool(on_block)}
+        st.nominations_today.append(rec)
+        if on_block:
+            st.on_the_block = nominee
+            st.on_the_block_tally = len(hands)
+        return rec
+
     # ---- Storyteller controls (human-driven grimoire editing) -------------
     # These mutate the ground-truth Grimoire directly for the interactive ST
     # console.  The engine validates ids/seats but makes no rulings of its own —

@@ -22,6 +22,7 @@ import json
 import logging
 import mimetypes
 import os
+import random
 import time
 import urllib.error
 import urllib.request
@@ -448,14 +449,24 @@ def _restore_from_disk() -> None:
         STATE["events"] = []
 
 
-async def _ai_call(seat: int, coro, timeout: float = None):
+async def _light_all(seats: List[int], what: str) -> None:
+    """Show every seat of a concurrent phase as thinking at the same instant. Each call spends
+    a moment building its prompt before it first yields, so per-call signals reached the board
+    one seat at a time (seat 1 alone for ~1 s). Each call still clears its own at the end."""
+    for s in seats:
+        emit_transient("thinking", seat=s, active=True, what=what)
+    await asyncio.sleep(0)   # let the sends go out before the calls start building prompts
+
+
+async def _ai_call(seat: int, coro, timeout: float = None, what: str = "speak"):
     """Run a seat's model call showing a live 'thinking' indicator for that seat, and
-    (if timeout given) bounding it so a stalled provider can't hang a phase."""
-    emit_transient("thinking", seat=seat, active=True)
+    (if timeout given) bounding it so a stalled provider can't hang a phase. ``what`` says
+    what the seat is working on (pick/talk/vote/memory/...), and colours its bloom."""
+    emit_transient("thinking", seat=seat, active=True, what=what)
     try:
         return await (asyncio.wait_for(coro, timeout=timeout) if timeout else coro)
     finally:
-        emit_transient("thinking", seat=seat, active=False)
+        emit_transient("thinking", seat=seat, active=False, what=what)
 
 
 _STREAM_N = [0]
@@ -474,13 +485,14 @@ async def _stream_text(seat: int, kind: str, alias: str, system: str, user: str,
     sid = f"s{_STREAM_N[0]}"
     boundary = emit if persist else emit_transient
     boundary("stream_start", id=sid, seat=seat, stream_kind=kind, **(extra or {}))
-    emit_transient("thinking", seat=seat, active=True)
+    what = {"chat": "chat", "night": "night"}.get(kind, "speak")
+    emit_transient("thinking", seat=seat, active=True, what=what)
     first = [False]
 
     def on_delta(chunk: str) -> None:
         if not first[0]:
             first[0] = True
-            emit_transient("thinking", seat=seat, active=False)
+            emit_transient("thinking", seat=seat, active=False, what=what)
         emit_transient("stream_delta", id=sid, delta=chunk)
 
     try:
@@ -640,12 +652,14 @@ async def _reflect_seats(game: "botc.BotcGame", seats: List[int], *, note: str =
 
     async def one(s: int) -> None:
         try:
-            b = await _ai_call(s, _AI_DAY.reflect(game, s, note=note, context=context), _REFLECT_CALL_TIMEOUT)
+            b = await _ai_call(s, _AI_DAY.reflect(game, s, note=note, context=context), _REFLECT_CALL_TIMEOUT,
+                               what="memory")
             emit("beliefs", seat=s, beliefs=b)
         except Exception as exc:   # incl. timeout — skip this seat's memory update, don't hang
             LOGGER.exception("reflect failed seat=%s", s)
             emit("ai_error", where="reflect", seat=s, message=f"{type(exc).__name__}: {exc}")
 
+    await _light_all(due, "memory")
     await asyncio.gather(*[one(s) for s in due])
 
 
@@ -719,6 +733,15 @@ async def st_op(req: Request) -> JSONResponse:
         elif op == "toggle_alive":
             s = int(body["seat"]); was_alive = game.player(s).alive
             game.st_set_alive(s, not was_alive)
+            # Record it so the seats (and the moderator) know who died, when and how. A day
+            # death of the seat on the block is the execution; any other day death (Slayer,
+            # Virgin, ...) is logged plainly. Reviving undoes the record (usually a misclick).
+            if was_alive:
+                night = "NIGHT" in game.state.current_phase
+                game.st_log_death(s, "night" if night else
+                                  ("execution" if game.state.on_the_block == s else "day"))
+            else:
+                game.st_unlog_death(s)
             # Killed at night → that seat updates its memory (processes its death, and any
             # death-triggered info like the Ravenkeeper's).  Background so the op stays snappy.
             if was_alive and not game.player(s).alive and "NIGHT" in game.state.current_phase:
@@ -776,6 +799,9 @@ async def st_op(req: Request) -> JSONResponse:
                     STATE["ai_busy"] = True
                     STATE["ai_cancel"] = False
                     STATE["ai_task"] = asyncio.create_task(_run_day_consolidation(game, day_ending))
+        elif op == "record_nomination":
+            game.st_record_nomination(int(body["nominator"]), int(body["nominee"]),
+                                      list(body.get("voters") or []), bool(body.get("on_block")))
         elif op == "declare_winner":
             game.declare_winner(body["team"], body.get("reason", "storyteller"))
         else:
@@ -825,7 +851,8 @@ async def st_chat(req: Request) -> JSONResponse:
                 status = (f"you are DEAD — a ghost. You still take part in the discussion and may nominate, "
                           f"but you {gv}")
             ctx = (f" You are seated at seat {seat + 1}, and you believe you are the "
-                   f"{ch.name} ({p.team}, {p.alignment}); {status}. Your ability: {ch.ability}")
+                   f"{ch.name} ({p.team}, {p.alignment}); {status}. Your ability: {ch.ability} "
+                   f"{botc_agents.phase_line(game)}")
         roster = ", ".join(
             f"Seat {q.player_id + 1} = {q.name}" + (" (you)" if q.player_id == seat else "")
             for q in game.state.players
@@ -997,7 +1024,7 @@ async def st_ai_vote(req: Request) -> JSONResponse:
         # shows who's on the clock instead of sitting apparently idle through the whole count.
         raw = await botc._collect_votes(
             game, _AI_DAY, nominee,
-            on_turn=lambda seat, active: emit_transient("thinking", seat=seat, active=active))
+            on_turn=lambda seat, active: emit_transient("thinking", seat=seat, active=active, what="vote"))
     except Exception as exc:
         LOGGER.exception("AI vote failed (nominee=%s)", nominee)
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
@@ -1188,6 +1215,22 @@ def _optimal_pairs(picks: Dict[int, Any]) -> List[tuple]:
     return ordered
 
 
+def _pair_leftovers(game: "botc.BotcGame", leftovers: List[int]) -> List[tuple]:
+    """Everyone talks. Seats the preference matching couldn't place (their pick was taken, or
+    their call failed) are paired with each other at random. With an odd number of living
+    players one seat has to sit out: the one that talked most recently, so nobody sits out
+    twice running (ties broken at random)."""
+    left = list(leftovers)
+    random.shuffle(left)
+    if len(left) % 2:
+        def last_talk(s: int):
+            turns = [(w.get("day") or 0, w.get("turn") or 0) for w in game.state.whisper_log
+                     if s in w.get("participants", [])]
+            return max(turns) if turns else (-1, -1)
+        left.remove(max(left, key=last_talk))
+    return [(left[i], left[i + 1]) for i in range(0, len(left), 2)]
+
+
 async def _collect_picks(game: "botc.BotcGame") -> Dict[int, Any]:
     """Ask every living seat, concurrently, who it wants to talk to this turn."""
     living = game.living_ids()
@@ -1196,13 +1239,15 @@ async def _collect_picks(game: "botc.BotcGame") -> Dict[int, Any]:
         if _cancelled():
             return seat, None
         try:
-            r = await _ai_call(seat, _AI_DAY.act(game, seat, {"kind": "private_pick"}), _TALK_CALL_TIMEOUT)
+            r = await _ai_call(seat, _AI_DAY.act(game, seat, {"kind": "private_pick"}), _TALK_CALL_TIMEOUT,
+                               what="pick")
             return seat, r.get("target")
         except Exception as exc:  # surfaced (incl. timeout), not masked — this seat sits out
             LOGGER.exception("private_pick failed seat=%s", seat)
             emit("ai_error", where="private_pick", seat=seat, message=f"{type(exc).__name__}: {exc}")
             return seat, None
 
+    await _light_all(living, "pick")
     results = await asyncio.gather(*[one(s) for s in living])
     return {s: t for s, t in results}
 
@@ -1229,7 +1274,7 @@ async def _run_conversation(game: "botc.BotcGame", opener: int, other: int, day:
             r = await _ai_call(speaker, _AI_DAY.act(game, speaker, {
                 "kind": "private_talk", "partner": partner, "on_delta": _od,
                 "transcript": [{"who": game.player(s).name, "text": t} for s, t in transcript],
-            }), _TALK_CALL_TIMEOUT)
+            }), _TALK_CALL_TIMEOUT, what="talk")
         except Exception as exc:   # incl. timeout — end this conversation rather than hang the phase
             LOGGER.exception("private_talk failed seat=%s", speaker)
             emit("ai_error", where="private_talk", seat=speaker, message=f"{type(exc).__name__}: {exc}")
@@ -1261,6 +1306,7 @@ async def _run_private_turn(game: "botc.BotcGame", day: int, turn: int) -> None:
     if _cancelled():
         return
     pairs = _optimal_pairs(picks)
+    pairs += _pair_leftovers(game, [s for s in picks if s not in {x for pr in pairs for x in pr}])
     paired = {s for pr in pairs for s in pr}
     unpaired = [s for s in picks if s not in paired]
     emit("pairing", day=day, turn=turn,
@@ -1948,10 +1994,19 @@ _INDEX_HTML = r"""<!doctype html>
      breathing slower: thinking is patient, talking is live. */
   .seat.waiting::before{ content:''; position:absolute; top:0; left:0;
     width:calc(200px*var(--sc,1)); height:calc(200px*var(--sc,1)); border-radius:50%;
-    background:radial-gradient(circle, rgba(110,175,255,.85) 0%, rgba(80,140,235,.45) 45%, rgba(60,120,210,0) 72%);
+    background:radial-gradient(circle, rgba(var(--wc),.85) 0%, rgba(var(--wc),.45) 45%, rgba(var(--wc),0) 72%);
     transform:translate(-50%,-50%); animation:seatwait 2.1s ease-in-out infinite; pointer-events:none; }
   .seat.waiting .avatar{ filter:brightness(1.22) saturate(1.1);
-    box-shadow:0 0 0 2px rgba(150,200,255,.9), 0 0 22px 7px rgba(90,150,240,.7), 0 6px 20px rgba(0,0,0,.8); }
+    box-shadow:0 0 0 2px rgba(var(--wc),.9), 0 0 22px 7px rgba(var(--wc),.7), 0 6px 20px rgba(0,0,0,.8); }
+  /* The bloom's colour says WHAT the seat is thinking about. None of them is warm: warm red
+     is reserved for SPEAKING (the voice is playing). Hover a seat for the words. */
+  .seat.waiting{ --wc:110,175,255; }                         /* speak: what to say (blue) */
+  .seat.waiting[data-what="pick"]{ --wc:70,225,205; }        /* choosing a talk partner (teal) */
+  .seat.waiting[data-what="talk"]{ --wc:120,225,110; }       /* in a private talk (green) */
+  .seat.waiting[data-what="vote"]{ --wc:255,212,80; }        /* deciding a vote (gold) */
+  .seat.waiting[data-what="night"]{ --wc:165,115,255; }      /* night action (violet) */
+  .seat.waiting[data-what="memory"]{ --wc:205,210,225; }     /* updating memory (silver) */
+  .seat.waiting[data-what="chat"]{ --wc:255,150,225; }       /* replying to the ST (pink) */
   @keyframes seatwait{
     0%,100%{ transform:translate(-50%,-50%) scale(.88); opacity:.55; }
     50%    { transform:translate(-50%,-50%) scale(1.08); opacity:1; } }
@@ -2854,7 +2909,10 @@ function isEnded(){ return postgame || !!gameWinner; }
 let talkThreads={}, talkOrder=[];  // private model↔model conversations, keyed by thread id, for the viewer
 let talkTurnLines=new Set();        // "day:turn" keys already given a clickable line in the public log
 let startedThisSession=false, pendingResume=null;  // a fresh open shows setup; a prior game on the server is offered as "Resume", not auto-started
-const thinkingSeats=new Set();     // seats with a model call currently in flight (for the thinking indicator)
+const thinkingSeats=new Map();     // seat -> what its in-flight model call is doing (pick/talk/speak/vote/night/memory/chat)
+const THINK_LABEL={speak:'thinking what to say', pick:'choosing who to talk to', talk:'in a private talk',
+                   vote:'deciding their vote', night:'deciding a night action', memory:'updating their memory',
+                   chat:'replying to the Storyteller'};
 let pendingAnim={}, dealFlag=false, settleT=0, clearT=0;  // one-shot token animations keyed by seat; dealFlag = the deal spin is in flight; settleT = post-flip re-render; clearT = post-reveal auto-clear
 let bluffAnim={}, bluffSettleT=0;  // one-shot spin for a bluff token when it's (re)selected; bluffSettleT = its post-spin settle
 // Animation lengths, mirrored from the CSS. The settle re-renders below MUST outlast these or they
@@ -3556,6 +3614,10 @@ function toggleVote(seat){
 function endNomination(newBlock, oldBlock){
   const faced=nomination.faced, votes=new Set(nomination.votes),
         marks=Object.assign({}, nomination.marks||{});   // captured before nomination is dropped
+  // RECORD IT IN THE GAME. Nominations used to live only in this page, so every seat's context
+  // said "no nominations today, nobody on the block" even mid-vote. Mark = on the block.
+  op({op:'record_nomination', nominator:nomination.nominator, nominee:nomination.nominee,
+      voters:[...votes], on_block:newBlock!=null});
   // PUBLISH THE HANDS. Votes in BOTC are public — the whole table sees who went up — but in
   // ST mode nothing wrote the result into the game's public log, so the seats never learned
   // who voted for whom (they only knew what players SAID about it). One narrator line makes
@@ -3766,7 +3828,7 @@ function add(kind,html){ const d=document.createElement('div'); d.className='lin
 function renderThinkbar(){
   const el=$('#thinkbar'); if(!el) return;
   if(!thinkingSeats.size){ el.classList.remove('on'); el.innerHTML=''; return; }
-  const names=[...thinkingSeats].map(s=>aliasOf(seats[s]&&seats[s].name)).filter(Boolean);
+  const names=[...thinkingSeats.keys()].map(s=>aliasOf(seats[s]&&seats[s].name)).filter(Boolean);
   const label = names.length===0 ? 'thinking' : names.length<=3 ? names.join(', ')+' thinking' : names.length+' models thinking';
   el.innerHTML=`<span class="think"><span class="dots"><i></i><i></i><i></i></span><span class="who">${esc(label)}</span></span>`;
   el.classList.add('on');
@@ -3779,6 +3841,9 @@ function paintSeatStates(){
   circleEl.querySelectorAll('.seat[data-seat]').forEach(el=>{
     const s=+el.dataset.seat, av=el.querySelector('.avatar'); if(!av) return;
     const waiting = thinkingSeats.has(s) && ttsSeat!==s, speaking = ttsSeat===s;
+    const what = waiting ? (thinkingSeats.get(s)||'speak') : '';
+    el.dataset.what = what;                               // colours the bloom (CSS [data-what])
+    av.title = what ? `${aliasOf(seats[s]&&seats[s].name)||''} — ${THINK_LABEL[what]||'thinking'}` : '';
     av.classList.toggle('waiting', waiting);
     av.classList.toggle('speaking', speaking);
     // Both blooms hang off the seat wrapper — .avatar is overflow:hidden and would crop them.
@@ -4876,7 +4941,7 @@ function handle(evt){
       if(evt.winner && !isEnded()){ gameWinner=evt.winner; postgame=true; revealMode=true; document.body.classList.add('reveal'); revealed.clear(); Object.keys(seats).map(Number).forEach(s=>revealed.add(s)); nomination=null; nomPending=null; renderHub(); renderHdrCtl(); }
       renderDayFlow(); renderHdrCtl();   // day/night just changed — re-gate day-flow bar + lifecycle
       break; }
-    case 'thinking': { if(evt.active) thinkingSeats.add(evt.seat); else thinkingSeats.delete(evt.seat); renderThinkbar(); paintSeatStates(); break; }
+    case 'thinking': { if(evt.active) thinkingSeats.set(evt.seat, evt.what||'speak'); else thinkingSeats.delete(evt.seat); renderThinkbar(); paintSeatStates(); break; }
     case 'stream_start': streamStart(evt); break;
     case 'stream_delta': streamDelta(evt); break;
     case 'stream_end': streamEnd(evt); break;

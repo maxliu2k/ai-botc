@@ -220,6 +220,28 @@ def _get_gemini_key() -> str:
     return os.environ.get("GEMINI_API_KEY", "").strip() or _load_key_file("geminikey.txt")
 
 
+# One OpenRouter client per event loop. Building an AsyncOpenAI costs ~250 ms of synchronous
+# SSL setup that blocks the whole event loop, and it was done on EVERY call: eight seats
+# launched together serialised behind each other's setup (the last started ~2 s late, so the
+# board showed only seat 1 "thinking"), and every call also paid for a fresh connection.
+# Keyed by loop because the client's connection pool belongs to the loop it first ran on.
+_OPENROUTER_CLIENTS: Dict[int, Any] = {}
+
+
+def _openrouter_client() -> "AsyncOpenAI":
+    loop = asyncio.get_running_loop()
+    cached = _OPENROUTER_CLIENTS.get(id(loop))
+    if cached is not None and cached[0] is loop:
+        return cached[1]
+    client = AsyncOpenAI(
+        api_key=_get_openrouter_key(),
+        base_url=OPENROUTER_BASE_URL,
+        default_headers={"HTTP-Referer": OPENROUTER_REFERER, "X-Title": OPENROUTER_TITLE},
+    )
+    _OPENROUTER_CLIENTS[id(loop)] = (loop, client)
+    return client
+
+
 def _get_openrouter_key() -> str:
     return os.environ.get("OPENROUTER_API_KEY", "").strip() or _load_key_file("openkey.txt")
 
@@ -767,14 +789,7 @@ async def _call_model_text_once(
     if _use_openrouter_for_llms():
         model = OPENROUTER_MODEL_BY_ALIAS.get(alias, model)
         LOGGER.info("Calling model alias=%s provider=openrouter model=%s max_tokens=%s temperature=%.2f", alias, model, max_tokens, temperature)
-        client = AsyncOpenAI(
-            api_key=_get_openrouter_key(),
-            base_url=OPENROUTER_BASE_URL,
-            default_headers={
-                "HTTP-Referer": OPENROUTER_REFERER,
-                "X-Title": OPENROUTER_TITLE,
-            },
-        )
+        client = _openrouter_client()
         user_content: Any
         if cached_prefix_text:
             # OpenRouter forwards Anthropic-style cache hints for compatible providers.
@@ -956,10 +971,7 @@ async def stream_model_text(
         return await _fallback()
     model = OPENROUTER_MODEL_BY_ALIAS.get(alias, model)
     LOGGER.info("Streaming model alias=%s provider=openrouter model=%s max_tokens=%s", alias, model, max_tokens)
-    client = AsyncOpenAI(
-        api_key=_get_openrouter_key(), base_url=OPENROUTER_BASE_URL,
-        default_headers={"HTTP-Referer": OPENROUTER_REFERER, "X-Title": OPENROUTER_TITLE},
-    )
+    client = _openrouter_client()
     create_kwargs: Dict[str, Any] = {
         "model": model,
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],

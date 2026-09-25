@@ -71,6 +71,17 @@ def _script_sheet() -> str:
 RULES = RULES + PROCEDURE + PRONOUN_NOTE + _script_sheet()
 
 
+def phase_line(game: "botc.BotcGame") -> str:
+    """Where we are, in words. Seats were told only a day counter (0 during the first night),
+    so memories mixed "N0", "N1" and "day0" for the same night."""
+    st = game.state
+    if "NIGHT" in (st.current_phase or ""):
+        n = st.night_number
+        return f"It is Night {n}, the first night." if n <= 1 else f"It is Night {n}, the night after Day {st.day_number}."
+    return (f"It is Day {st.day_number}. The night that just ended was Night {st.night_number}; "
+            f"tonight will be Night {st.night_number + 1}.")
+
+
 def _persona(name: str) -> str:
     """Per-seat manner, for local seats only.
 
@@ -330,6 +341,20 @@ def _with_beliefs(schema: Dict[str, Any]) -> Dict[str, Any]:
             "required": list(schema.get("required", [])) + ["beliefs"]}
 
 
+# Seen in a live test: rows for yourself in half the memories, "Quiet, need to draw out" written
+# before anyone had spoken publicly, "Townsfolk vague" as a claimed role, empty suspect lists
+# next to plans that target two seats, and nights numbered three different ways.
+_MEMORY_RULES = (
+    "\n\nMEMORY RULES: \"players\" has one row per OTHER player (alive or dead), never one for "
+    "yourself. Record only what was actually said or done, in public, in your private talks, or "
+    "by the Storyteller to you; if someone hasn't spoken or claimed yet, say exactly that rather "
+    "than describing behaviour you haven't seen. claimed_role is a character name from the script "
+    "sheet, or \"\" if they haven't claimed one; put soft or vague claims in notes. prime_suspects "
+    "lists the seats you actually suspect, consistent with your notes and plan. Name nights and "
+    "days by number exactly as \"now\" does (Night 1 is the first night; Day 1 follows it)."
+)
+
+
 def _beliefs_blurb(game: "botc.BotcGame", seat: int) -> str:
     """The prompt fragment that shows the seat its current grimoire (or bootstraps
     one) and asks it to revise the read this turn."""
@@ -341,11 +366,11 @@ def _beliefs_blurb(game: "botc.BotcGame", seat: int) -> str:
                 "notes; prime_suspects (seats you most think are evil); a one-line self_summary (your READ "
                 "of the game); and a \"plan\" — your own PRIVATE agenda: plan.strategy (what you're trying "
                 "to achieve and why) and plan.next_moves (the concrete moves you intend — the claim you'll "
-                "make, who to nominate/vote, tonight's target, whom to protect or frame).")
+                "make, who to nominate/vote, tonight's target, whom to protect or frame)." + _MEMORY_RULES)
     return ("Your current private grimoire — revise it with everything you now know: narrow candidates, "
             "flag bluffs, adjust trust and suspects, keep self_summary as your READ, and UPDATE your "
-            "\"plan\" (strategy + concrete next_moves) to reflect your latest agenda:\n"
-            + json.dumps(b, ensure_ascii=False))
+            "\"plan\" (strategy + concrete next_moves) to reflect your latest agenda."
+            + _MEMORY_RULES + "\n\nYour grimoire so far:\n" + json.dumps(b, ensure_ascii=False))
 
 
 # A memory update is only worth its (expensive) call when enough NEW information has
@@ -466,6 +491,11 @@ _TALK_SCHEMA = {
 }
 
 
+def _who(game: "botc.BotcGame", seat: Any) -> Any:
+    """'seat N Name' for a 0-based engine seat; passes anything else through."""
+    return f"seat {_seat_out(seat)} {game.player(seat).name}" if isinstance(seat, int) else seat
+
+
 def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
     """A compact, token-bounded snapshot of what the player can reason over."""
     obs = game.build_day_observation(player_id)
@@ -476,12 +506,28 @@ def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
             "ability": botc.CHARACTERS[game.player(player_id).believed_character].ability,
             "alignment": obs["self_alignment"], "alive": obs["alive"],
         },
+        "now": phase_line(game),
         "day": obs["day_number"],
         "living": {str(_seat_out(i)): game.player(i).name for i in obs["living_player_ids"]},
         "alive_count": obs["alive_count"],
         "execution_threshold": obs["execution_threshold"],
-        "on_the_block": obs["on_the_block"],
-        "nominations_today": obs["nominations_today"],
+        # Board numbering + names: the engine stores these 0-based, and they reached the seats
+        # raw. Harmless while ST mode never recorded them; wrong seat once it does.
+        "on_the_block": (None if obs["on_the_block"] is None else
+                         {"seat": _seat_out(obs["on_the_block"]), "name": game.player(obs["on_the_block"]).name,
+                          "votes": obs["on_the_block_tally"]}),
+        "nominations_today": [
+            {"nominator": _who(game, n.get("nominator")), "nominee": _who(game, n.get("nominee")),
+             "votes": n.get("yes"), "voters": [_who(game, v) for v in n.get("voters", [])],
+             "needed": n.get("threshold"), "went_on_block": n.get("on_block")}
+            for n in obs["nominations_today"]
+        ],
+        "deaths": [
+            {"seat": _seat_out(d["player_id"]), "name": d.get("name"), "cause": d.get("cause"),
+             "when": (f"Night {d.get('night_number')}" if "NIGHT" in (d.get("phase") or "")
+                      else f"Day {d.get('day_number')}")}
+            for d in obs.get("deaths", [])
+        ],
         # This seat's own last few public lines, so "don't open the way you did last time"
         # has something concrete to check against.
         "your_last_lines": [e["text"] for e in game.state.public_log
@@ -659,9 +705,10 @@ class LLMDayAgent(botc.DayAgent):
             others = [i for i in game.living_ids() if i != player_id]
             user = (
                 "Private-talk turn: choose ONE other living player to have a private 1:1 conversation "
-                "with this turn — to coordinate, trade information, or persuade as your alignment needs — "
-                f"or pass. Candidates (seat=name): {_menu(game, others)}. "
-                "Set \"target\" to a seat number, or -1 to pass, with a one-line \"reason\"."
+                "with this turn — to coordinate, trade information, or persuade as your alignment needs. "
+                "Everyone gets a partner: if yours is taken, you'll be paired with someone else. "
+                f"Candidates (seat=name): {_menu(game, others)}. "
+                "Set \"target\" to a seat number, with a one-line \"reason\"."
             )
             data = await self._json(alias, system, user, _PICK_SCHEMA, max_tokens=700)
             ti = _seat_in(data.get("target"))          # model answers 1-based; store 0-based
