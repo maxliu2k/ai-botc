@@ -147,6 +147,10 @@ REASONING_PIN = {
     # answer. Left unpinned at the smaller budgets it spends the lot thinking and
     # returns an EMPTY string -- measured: 120 tokens produced 0 characters.
     **{_a: "low" for _a in model_registry.SHARED_MODEL_ALIASES},
+    # The moderator only picks who speaks next and runs before EVERY speech, so its latency
+    # is the table's. Muse Spark refuses reasoning off ("mandatory for this endpoint");
+    # minimal is its floor: 7.0 s -> 2.5 s per pick in a direct test, same answer.
+    model_registry.MODERATOR_ALIAS: "minimal",
     "Flash": "medium", "Pro": "medium",
     "DeepSeek": "medium", "Kimi": "medium", "GLM": "medium", "Grok": "medium",
     "Spark": "medium",
