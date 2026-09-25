@@ -96,7 +96,7 @@ OPENROUTER_MODEL_BY_ALIAS = {
 }
 # The eight rainbow seats resolve here too, so the OpenRouter branch finds them
 # without a second lookup path.
-OPENROUTER_MODEL_BY_ALIAS.update(model_registry.RAINBOW_MODEL_BY_ALIAS)
+OPENROUTER_MODEL_BY_ALIAS.update(model_registry.SHARED_MODEL_BY_ALIAS)
 MODEL_FULL_NAME_BY_ALIAS = {
     "Sol": "GPT-5.6 Sol",
     "Terra": "GPT-5.6 Terra",
@@ -146,7 +146,7 @@ REASONING_PIN = {
     # Qwen3.8 Flash is a reasoning model and the reasoning shares max_tokens with the
     # answer. Left unpinned at the smaller budgets it spends the lot thinking and
     # returns an EMPTY string -- measured: 120 tokens produced 0 characters.
-    **{_a: "low" for _a in model_registry.RAINBOW_AGENT_NAMES},
+    **{_a: "low" for _a in model_registry.SHARED_MODEL_ALIASES},
     "Flash": "medium", "Pro": "medium",
     "DeepSeek": "medium", "Kimi": "medium", "GLM": "medium", "Grok": "medium",
     "Spark": "medium",
@@ -1043,7 +1043,7 @@ async def call_model_json(
         effective_max_tokens = 3600
     elif alias == "Kimi":
         effective_max_tokens = 900
-    elif alias in model_registry.RAINBOW_AGENT_NAMES:
+    elif alias in model_registry.SHARED_MODEL_ALIASES:
         # Reasoning tokens come out of the same budget, so the 700-token schema calls
         # (vote, partner pick, night targets) have no room left for the JSON itself.
         # Floor it: the ceiling only costs what is actually generated.

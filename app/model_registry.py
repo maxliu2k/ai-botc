@@ -182,6 +182,11 @@ RAINBOW_IDENTITIES: Dict[str, Dict[str, str]] = {
 }
 RAINBOW_AGENT_NAMES = set(RAINBOW_IDENTITIES)
 RAINBOW_MODEL_BY_ALIAS = {a: RAINBOW_MODEL for a in RAINBOW_IDENTITIES}
+# The discussion moderator runs on the same shared model as the colour seats, so switching
+# BOTC_RAINBOW_MODEL switches the whole table. It shares their routing and safeguards.
+MODERATOR_ALIAS = "Moderator"
+SHARED_MODEL_ALIASES = RAINBOW_AGENT_NAMES | {MODERATOR_ALIAS}
+SHARED_MODEL_BY_ALIAS = {a: RAINBOW_MODEL for a in SHARED_MODEL_ALIASES}
 
 
 def seat_personality(alias: str) -> str:
@@ -200,9 +205,9 @@ def seat_color(alias: str) -> str:
 
 
 # Registered in every routing table so the aliases resolve like any cloud seat.
-DEFAULT_AGENT_MODELS.update(RAINBOW_MODEL_BY_ALIAS)
-OPENROUTER_AGENT_MODELS.update(RAINBOW_MODEL_BY_ALIAS)
+DEFAULT_AGENT_MODELS.update(SHARED_MODEL_BY_ALIAS)
+OPENROUTER_AGENT_MODELS.update(SHARED_MODEL_BY_ALIAS)
 # OpenRouter-only: there is no first-party path for these, so a missing key must
 # raise rather than quietly fall through to some other provider.
-OPENROUTER_ONLY_AGENT_NAMES |= RAINBOW_AGENT_NAMES
+OPENROUTER_ONLY_AGENT_NAMES |= SHARED_MODEL_ALIASES
 AGENT_NAMES = list(DEFAULT_AGENT_MODELS.keys())

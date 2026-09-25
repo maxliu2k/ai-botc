@@ -1318,7 +1318,7 @@ async def _run_day_consolidation(game: "botc.BotcGame", day: int) -> None:
 # It sees ONLY public state — never a grimoire — and is fed how long each living seat has been
 # silent, so overdue seats get pulled in.  A never-spoken backstop guarantees no living seat is
 # left voiceless before the phase closes, and a hard turn cap bounds a runaway.
-_DIRECTOR_ALIAS = "Llama"    # moderator/chair — never a seat, so it can be told the whole truth
+_DIRECTOR_ALIAS = model_registry.MODERATOR_ALIAS   # chair — never a seat, so it can be told the whole truth
 _DIRECTOR_SCHEMA = {
     "type": "object",
     "properties": {
@@ -1326,7 +1326,9 @@ _DIRECTOR_SCHEMA = {
                       "description": "1-based seat number of the living player to speak next, or null to end the discussion"},
         "reason": {"type": "string"},
     },
-    "required": ["next_seat"],
+    # Every property must be listed: Meta's structured outputs reject a schema with an
+    # optional key outright (400), which would end every discussion on its first pick.
+    "required": ["next_seat", "reason"],
     "additionalProperties": False,
 }
 
