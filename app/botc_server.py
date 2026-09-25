@@ -1530,6 +1530,29 @@ async def st_ai_discussion_start() -> JSONResponse:
     return JSONResponse({"ok": True, "cap": d["hard_cap"]})
 
 
+# The moderator's pick runs before every speech, and on a reasoning model that is seconds of
+# dead air. So as soon as a line is written, the NEXT pick starts in the background, with
+# that line already in the transcript. The client then plays the line's voice clip (8-15 s)
+# before asking for the next turn, by which time the pick (~4 s) is usually done. The pick
+# is only used if nothing changed meanwhile: an ST override, a new public line (a nomination
+# during a pause, an ST announcement) or a death discards it and the moderator picks fresh.
+def _launch_prefetch(game: "botc.BotcGame", d: Dict[str, Any]) -> None:
+    living = game.living_ids()
+    if not living or d["turn"] >= d["hard_cap"]:
+        return
+    task = asyncio.create_task(_director_pick(game, living, dict(d["spoken"]), dict(d["last_idx"]),
+                                              d["turn"], d["hard_cap"]))
+    # A discarded pick may fail or be cancelled; never leave its exception unretrieved.
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    d["prefetch"] = {"task": task, "log_len": len(game.state.public_log), "living": tuple(living)}
+
+
+def _drop_prefetch(d: Any) -> None:
+    pf = d.pop("prefetch", None) if isinstance(d, dict) else None
+    if pf and not pf["task"].done():
+        pf["task"].cancel()
+
+
 @app.post("/st/ai/discussion/next")
 async def st_ai_discussion_next(req: Request) -> JSONResponse:
     """Run EXACTLY ONE discussion turn: the moderator picks who speaks, that seat speaks.
@@ -1568,9 +1591,17 @@ async def st_ai_discussion_next(req: Request) -> JSONResponse:
             seat = int(override)
     except Exception:
         seat = None
+    pf = d.pop("prefetch", None)
+    if seat is not None and pf and not pf["task"].done():
+        pf["task"].cancel()                           # the ST chose; the prefetched pick is moot
     if seat is None:
+        fresh = (pf is not None and pf["log_len"] == len(game.state.public_log)
+                 and pf["living"] == tuple(living))
+        if pf and not fresh and not pf["task"].done():
+            pf["task"].cancel()
         try:
             seat = await asyncio.wait_for(
+                pf["task"] if fresh else
                 _director_pick(game, living, d["spoken"], d["last_idx"], d["turn"], d["hard_cap"]),
                 _TALK_CALL_TIMEOUT)
         except Exception as exc:   # a real moderator failure (after JSON retries) — surface and stop
@@ -1603,6 +1634,8 @@ async def st_ai_discussion_next(req: Request) -> JSONResponse:
         game.append_public(seat, text, "speak")   # game state; the line rendered via the stream
     d["spoken"][seat] = d["spoken"].get(seat, 0) + 1
     d["last_idx"][seat] = d["turn"]; d["turn"] += 1
+    if STATE.get("disc") is d:                    # still the live discussion (not ended mid-line)
+        _launch_prefetch(game, d)                 # pick the next speaker while this one's voice plays
     return JSONResponse({"ok": True, "done": False, "seat": seat, "text": text,
                          "turn": d["turn"], "cap": d["hard_cap"]})
 
@@ -1611,6 +1644,7 @@ async def st_ai_discussion_next(req: Request) -> JSONResponse:
 async def st_ai_discussion_end() -> JSONResponse:
     """Close the discussion (the ST stopped it, or /next reported done)."""
     open_ = STATE.get("disc") is not None
+    _drop_prefetch(STATE.get("disc"))
     STATE["disc"] = None
     if open_:
         # No consolidation here: public discussion and nominations are one phase, so the
