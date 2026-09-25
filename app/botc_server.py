@@ -485,7 +485,7 @@ async def _stream_text(seat: int, kind: str, alias: str, system: str, user: str,
     sid = f"s{_STREAM_N[0]}"
     boundary = emit if persist else emit_transient
     boundary("stream_start", id=sid, seat=seat, stream_kind=kind, **(extra or {}))
-    what = {"chat": "chat", "night": "night"}.get(kind, "speak")
+    what = "speak"   # every streamed turn (speech, night action, ST chat) reads as "thinking what to say"
     emit_transient("thinking", seat=seat, active=True, what=what)
     first = [False]
 
@@ -2000,13 +2000,12 @@ _INDEX_HTML = r"""<!doctype html>
     box-shadow:0 0 0 2px rgba(var(--wc),.9), 0 0 22px 7px rgba(var(--wc),.7), 0 6px 20px rgba(0,0,0,.8); }
   /* The bloom's colour says WHAT the seat is thinking about. None of them is warm: warm red
      is reserved for SPEAKING (the voice is playing). Hover a seat for the words. */
-  .seat.waiting{ --wc:110,175,255; }                         /* speak: what to say (blue) */
-  .seat.waiting[data-what="pick"]{ --wc:70,225,205; }        /* choosing a talk partner (teal) */
-  .seat.waiting[data-what="talk"]{ --wc:120,225,110; }       /* in a private talk (green) */
-  .seat.waiting[data-what="vote"]{ --wc:255,212,80; }        /* deciding a vote (gold) */
-  .seat.waiting[data-what="night"]{ --wc:165,115,255; }      /* night action (violet) */
-  .seat.waiting[data-what="memory"]{ --wc:205,210,225; }     /* updating memory (silver) */
-  .seat.waiting[data-what="chat"]{ --wc:255,150,225; }       /* replying to the ST (pink) */
+  /* Hues 50/120/180/235 deg (~60 deg apart), memory achromatic; speaking's red sits near 8. */
+  .seat.waiting{ --wc:92,105,255; }                          /* speak: what to say (blue, 235) */
+  .seat.waiting[data-what="pick"]{ --wc:55,235,235; }        /* choosing a talk partner (cyan, 180) */
+  .seat.waiting[data-what="talk"]{ --wc:62,234,62; }         /* in a private talk (green, 120) */
+  .seat.waiting[data-what="vote"]{ --wc:255,219,41; }        /* deciding a vote (gold, 50) */
+  .seat.waiting[data-what="memory"]{ --wc:235,238,245; }     /* updating memory (white) */
   @keyframes seatwait{
     0%,100%{ transform:translate(-50%,-50%) scale(.88); opacity:.55; }
     50%    { transform:translate(-50%,-50%) scale(1.08); opacity:1; } }
@@ -2909,10 +2908,9 @@ function isEnded(){ return postgame || !!gameWinner; }
 let talkThreads={}, talkOrder=[];  // private model↔model conversations, keyed by thread id, for the viewer
 let talkTurnLines=new Set();        // "day:turn" keys already given a clickable line in the public log
 let startedThisSession=false, pendingResume=null;  // a fresh open shows setup; a prior game on the server is offered as "Resume", not auto-started
-const thinkingSeats=new Map();     // seat -> what its in-flight model call is doing (pick/talk/speak/vote/night/memory/chat)
+const thinkingSeats=new Map();     // seat -> what its in-flight model call is doing (speak/pick/talk/vote/memory)
 const THINK_LABEL={speak:'thinking what to say', pick:'choosing who to talk to', talk:'in a private talk',
-                   vote:'deciding their vote', night:'deciding a night action', memory:'updating their memory',
-                   chat:'replying to the Storyteller'};
+                   vote:'deciding their vote', memory:'updating their memory'};
 let pendingAnim={}, dealFlag=false, settleT=0, clearT=0;  // one-shot token animations keyed by seat; dealFlag = the deal spin is in flight; settleT = post-flip re-render; clearT = post-reveal auto-clear
 let bluffAnim={}, bluffSettleT=0;  // one-shot spin for a bluff token when it's (re)selected; bluffSettleT = its post-spin settle
 // Animation lengths, mirrored from the CSS. The settle re-renders below MUST outlast these or they
