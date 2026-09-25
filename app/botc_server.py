@@ -823,7 +823,7 @@ async def st_chat(req: Request) -> JSONResponse:
                 status = (f"you are DEAD — a ghost. You still take part in the discussion and may nominate, "
                           f"but you {gv}")
             ctx = (f" You are seated at seat {seat + 1}, and you believe you are the "
-                   f"{ch.name} ({p.team}, {p.alignment}); {status}.")
+                   f"{ch.name} ({p.team}, {p.alignment}); {status}. Your ability: {ch.ability}")
         roster = ", ".join(
             f"Seat {q.player_id + 1} = {q.name}" + (" (you)" if q.player_id == seat else "")
             for q in game.state.players

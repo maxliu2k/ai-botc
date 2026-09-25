@@ -41,11 +41,34 @@ PROCEDURE = (
     "loud in the town square, never as hidden actions — the Slayer's shot is spoken: "
     "'I claim Slayer and shoot <name>.' The Storyteller hears it and resolves what happens."
 )
-PRONOUN_NOTE = (
-    "\nPronouns at this table: Terra, Kimi, GLM, Pro, Spark and DeepSeek are she/her; "
-    "Fable, Opus, Sol, Grok, Flash and Sonnet are he/him. Use them for each other."
-)
-RULES = RULES + PROCEDURE + PRONOUN_NOTE
+def _pronoun_note() -> str:
+    # The colour seats' pronouns follow their ElevenLabs voices (model_registry), so what a
+    # seat is called in text matches the voice it speaks with.
+    ids = model_registry.RAINBOW_IDENTITIES
+    he = [n for n, i in ids.items() if i.get("pronoun") == "he"]
+    she = [n for n, i in ids.items() if i.get("pronoun") == "she"]
+    colours = (f" {', '.join(he)} are he/him; {', '.join(she)} are she/her." if he or she else "")
+    return ("\nPronouns at this table: Terra, Kimi, GLM, Pro, Spark and DeepSeek are she/her; "
+            "Fable, Opus, Sol, Grok, Flash and Sonnet are he/him." + colours + " Use them for each other.")
+
+
+PRONOUN_NOTE = _pronoun_note()
+
+
+def _script_sheet() -> str:
+    # The public character sheet. Every human player has it in front of them; without it a
+    # seat must recall from training what its own ability does, or what an Empath claim
+    # should produce when faking one.
+    groups = [("TOWNSFOLK", botc.TEAM_TOWNSFOLK), ("OUTSIDERS", botc.TEAM_OUTSIDER),
+              ("MINIONS", botc.TEAM_MINION), ("DEMON", botc.TEAM_DEMON)]
+    lines = ["\n\nSCRIPT SHEET (public: every player has it; not every character is in play):"]
+    for label, team in groups:
+        lines.append(f"{label}:")
+        lines += [f"- {c.name}: {c.ability}" for c in botc.CHARACTERS.values() if c.team == team]
+    return "\n".join(lines)
+
+
+RULES = RULES + PROCEDURE + PRONOUN_NOTE + _script_sheet()
 
 
 def _persona(name: str) -> str:
@@ -441,6 +464,7 @@ def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
         "you": {
             "seat": _seat_out(player_id), "name": obs["self_name"],
             "character": obs["self_character_name"], "team": obs["self_team"],
+            "ability": botc.CHARACTERS[game.player(player_id).believed_character].ability,
             "alignment": obs["self_alignment"], "alive": obs["alive"],
         },
         "day": obs["day_number"],
@@ -486,14 +510,27 @@ def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
     # The Demon's 3 not-in-play bluffs. This whitelist used to drop them, so the Demon
     # never learned the safe roles it could claim and would invent a claim that was often
     # IN PLAY — instantly checkable. Only the Demon gets these (official Trouble Brewing:
-    # minions learn their team and the Demon, not the bluffs).
+    # minions learn their team and the Demon, not the bluffs), so it must hand them on:
+    # an earlier note said only "pick ONE", and the Demon kept one and let the others lapse
+    # while its Minion invented a claim.
     if obs.get("bluffs"):
         ctx["your_bluffs"] = {
             "safe_to_claim": obs["bluffs"],
             "note": ("These 3 characters are NOT in play, so claiming one can never be "
-                     "contradicted by the real player. Pick ONE and keep it consistent all "
-                     "game — record which in plan.strategy. Never claim a role outside this "
-                     "list; it is probably in play and will be caught."),
+                     "contradicted by the real player. Keep ONE for yourself and keep it "
+                     "consistent all game. Your Minions did NOT receive bluffs: in your first "
+                     "private talk with each Minion, give them one of the others to claim. "
+                     "Record in plan.strategy who is claiming which, and which one is still spare. "
+                     "Never claim a role outside this list; it is probably in play and will be caught."),
+        }
+    elif game.player(player_id).team == botc.TEAM_MINION:
+        ctx["your_bluffs"] = {
+            "safe_to_claim": [],
+            "note": ("You have no bluffs of your own; only your Demon knows 3 characters that "
+                     "are NOT in play. Talk to your Demon privately early and ask which one to "
+                     "claim, then claim exactly that. Until you have one, don't hard-claim a "
+                     "Townsfolk: an invented claim is probably held by a real player. Record "
+                     "your agreed claim in plan.strategy."),
         }
     return ctx
 
