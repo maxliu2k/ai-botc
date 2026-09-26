@@ -848,8 +848,8 @@ async def st_chat(req: Request) -> JSONResponse:
                 status = "you are still alive"
             else:
                 gv = "still hold your one ghost vote" if p.ghost_vote_available else "have already spent your ghost vote"
-                status = (f"you are DEAD — a ghost. You still take part in the discussion and may nominate, "
-                          f"but you {gv}")
+                status = (f"you are DEAD — a ghost. You still talk and take part in private talks, but "
+                          f"you can't nominate, and you {gv}")
             ctx = (f" You are seated at seat {seat + 1}, and you believe you are the "
                    f"{ch.name} ({p.team}, {p.alignment}); {status}. Your ability: {ch.ability} "
                    f"{botc_agents.phase_line(game)}")
@@ -1232,8 +1232,9 @@ def _pair_leftovers(game: "botc.BotcGame", leftovers: List[int]) -> List[tuple]:
 
 
 async def _collect_picks(game: "botc.BotcGame") -> Dict[int, Any]:
-    """Ask every living seat, concurrently, who it wants to talk to this turn."""
-    living = game.living_ids()
+    """Ask every seat, concurrently, who it wants to talk to this turn. The dead take part:
+    ghosts talk at a real table, and a dead info role still has results to share."""
+    seats = [p.player_id for p in game.state.players]
 
     async def one(seat: int):
         if _cancelled():
@@ -1247,8 +1248,8 @@ async def _collect_picks(game: "botc.BotcGame") -> Dict[int, Any]:
             emit("ai_error", where="private_pick", seat=seat, message=f"{type(exc).__name__}: {exc}")
             return seat, None
 
-    await _light_all(living, "pick")
-    results = await asyncio.gather(*[one(s) for s in living])
+    await _light_all(seats, "pick")
+    results = await asyncio.gather(*[one(s) for s in seats])
     return {s: t for s, t in results}
 
 
@@ -1328,7 +1329,7 @@ async def _run_private_phase(game: "botc.BotcGame", turns: int, start_turn: int 
         # phase consolidate what they learned (seats that sat out have nothing new).
         if not _cancelled():
             participants = sorted({s for w in game.state.whisper_log if w.get("day") == day
-                                   for s in w.get("participants", []) if game.player(s).alive})
+                                   for s in w.get("participants", [])})
             if participants:
                 emit("phase_note", text="Consolidating memory after private talks…")
                 await _reflect_seats(game, participants, note="finished the private-talks phase")
@@ -1347,7 +1348,7 @@ async def _run_day_consolidation(game: "botc.BotcGame", day: int) -> None:
     emit("phase_start", phase="day_memory", day=day)
     try:
         emit("phase_note", text="Consolidating memory at the end of the day…")
-        await _reflect_seats(game, game.living_ids(),
+        await _reflect_seats(game, [p.player_id for p in game.state.players],   # the dead too
                              note="reached the end of the day — its public discussion and nominations")
     except Exception as exc:
         LOGGER.exception("day consolidation crashed")
@@ -1379,19 +1380,23 @@ _DIRECTOR_SCHEMA = {
 }
 
 
-async def _director_pick(game: "botc.BotcGame", living: List[int], spoken: Dict[int, int],
+async def _director_pick(game: "botc.BotcGame", speakers: List[int], spoken: Dict[int, int],
                          last_idx: Dict[int, Any], turn_no: int, hard_cap: int):
-    """Ask the moderator who speaks next.  Returns a 0-based living seat, or None to END.
-    An invalid/hallucinated pick falls back to the most-overdue seat (never ends on a glitch);
-    only an explicit null ends the phase."""
+    """Ask the moderator who speaks next.  Returns a 0-based seat (living or dead: ghosts talk
+    too), or None to END.  An invalid/hallucinated pick falls back to the most-overdue living
+    seat (never ends on a glitch); only an explicit null ends the phase."""
+    living = [s for s in speakers if game.player(s).alive]
+
     def status(s: int) -> str:
         n = spoken.get(s, 0)
+        ghost = "" if game.player(s).alive else "DEAD (a ghost: may speak, never overdue) — "
         if n == 0:
-            return "has NOT spoken yet this discussion — OVERDUE"
+            return ghost + ("has not spoken yet this discussion" if ghost
+                            else "has NOT spoken yet this discussion — OVERDUE")
         li = last_idx.get(s)
         gap = turn_no - li if li is not None else turn_no
-        return f"spoken {n}x, last spoke {gap} turn{'' if gap == 1 else 's'} ago"
-    roster = "\n".join(f"Seat {s + 1} {game.player(s).name} — {status(s)}" for s in sorted(living))
+        return ghost + f"spoken {n}x, last spoke {gap} turn{'' if gap == 1 else 's'} ago"
+    roster = "\n".join(f"Seat {s + 1} {game.player(s).name} — {status(s)}" for s in sorted(speakers))
     tail = game.state.public_log[-24:]
     transcript = "\n".join(f"{e.get('speaker_name', '?')}: {e.get('text', '')}" for e in tail) \
         or "(nothing said yet — pick who opens the discussion)"
@@ -1400,7 +1405,7 @@ async def _director_pick(game: "botc.BotcGame", living: List[int], spoken: Dict[
         li = last_idx.get(s)
         gap = (turn_no + 1) if li is None else (turn_no - li)
         return (0 if spoken.get(s, 0) == 0 else 1, -gap, s)
-    fallback = sorted(living, key=overdue_key)[0]
+    fallback = sorted(living or speakers, key=overdue_key)[0]
 
     # FULL GRIMOIRE for the moderator.  It is not a seat and never speaks publicly — it only
     # returns a seat number — so knowing the truth cannot leak to the players, and it lets the
@@ -1438,20 +1443,26 @@ async def _director_pick(game: "botc.BotcGame", living: List[int], spoken: Dict[
         "You never speak to the table and never reveal anything: your ONLY output is which LIVING "
         "player speaks next, or null to end. Because nothing you know can leak, use it to run the most "
         "compelling and fair conversation possible.\n"
-        "Give the floor to whoever has the most reason to speak right now: a player just named, accused "
-        "or challenged (they get the right of reply), a player whose claim is in question, or a player "
-        "genuinely sitting on information the table needs. Do NOT go around in seat order.\n"
+        "Pick who speaks next to keep the conversation natural and moving. A player just named or "
+        "accused gets ONE reply; then move on rather than letting two players trade blows. Favour "
+        "players with something new to add: a fresh read, a theory about the setup, a reaction to a "
+        "new claim. Do NOT prioritise getting anyone to reveal their role, and don't keep calling on "
+        "someone who has declined to share. Dead players (ghosts) may speak too: call on them when "
+        "they have something to add, especially what they learned, but they are never overdue. Do "
+        "NOT go around in seat order.\n"
         "Use the truth for PACING, not to help either side win — you are not on a team. Let evil have "
         "its chance to answer an accusation, and let good press a real lead. Never steer the town to the "
         "correct answer by only calling on players who happen to be right.\n"
-        "Fairness: any player marked OVERDUE (not spoken yet, or silent for many turns) must be pulled "
-        "in before the discussion closes — never let a living player go a whole day without a voice.\n"
-        "End the discussion (next_seat = null) only once accusations have been answered, the arguments "
-        "are starting to repeat, AND the overdue players have had their chance."
+        "Fairness: any living player marked OVERDUE should get a turn before you end — never let a "
+        "living player go a whole day without a voice.\n"
+        "Keep public discussion SHORT: the day's real argument happens in the nominations that "
+        "follow. End it (next_seat = null) as soon as the talk starts repeating, circles back to "
+        "demanding claims, or the table seems ready to nominate, once the overdue living players "
+        "have had their turn."
     )
     user = (
         f"{truth}\n\n"
-        f"Living players and how overdue each is to speak:\n{roster}\n\n"
+        f"Players (living and dead) and how overdue each is to speak:\n{roster}\n\n"
         f"Recent discussion (oldest first, newest last):\n{transcript}\n\n"
         f"This is turn {turn_no + 1} of at most {hard_cap}. Choose the LIVING seat number to speak next, "
         f'or null to end. Return JSON: {{"next_seat": <seat number or null>, "reason": "<short>"}}.'
@@ -1465,7 +1476,7 @@ async def _director_pick(game: "botc.BotcGame", living: List[int], spoken: Dict[
         seat0 = int(val) - 1
     except Exception:
         return fallback                      # unparseable pick — keep going, don't end
-    return seat0 if seat0 in living else fallback
+    return seat0 if seat0 in speakers else fallback
 
 
 async def _run_dawn_words(game: "botc.BotcGame", seats: List[int]) -> None:
@@ -1520,9 +1531,14 @@ async def _run_dawn_words(game: "botc.BotcGame", seats: List[int]) -> None:
 # --------------------------------------------------------------------------
 def _disc_fresh(game: "botc.BotcGame") -> Dict[str, Any]:
     living0 = game.living_ids()
-    return {"spoken": {s: 0 for s in living0},
-            "last_idx": {s: None for s in living0},   # turn a seat last spoke; None = never
-            "hard_cap": max(8, 3 * max(1, len(living0))),   # runaway backstop, not the usual exit
+    everyone = [p.player_id for p in game.state.players]
+    dead = len(everyone) - len(living0)
+    return {"spoken": {s: 0 for s in everyone},
+            "last_idx": {s: None for s in everyone},   # turn a seat last spoke; None = never
+            # Short on purpose: real tables talk mostly in private and argue in the nominations.
+            # About 1.5 turns per living seat plus a few for the dead; a backstop, and the
+            # moderator usually ends sooner. (It was 3 per seat, and both test runs hit it.)
+            "hard_cap": max(8, (3 * len(living0) + 1) // 2 + dead // 2),
             "turn": 0}
 
 
@@ -1586,7 +1602,8 @@ def _launch_prefetch(game: "botc.BotcGame", d: Dict[str, Any]) -> None:
     living = game.living_ids()
     if not living or d["turn"] >= d["hard_cap"]:
         return
-    task = asyncio.create_task(_director_pick(game, living, dict(d["spoken"]), dict(d["last_idx"]),
+    speakers = [p.player_id for p in game.state.players]
+    task = asyncio.create_task(_director_pick(game, speakers, dict(d["spoken"]), dict(d["last_idx"]),
                                               d["turn"], d["hard_cap"]))
     # A discarded pick may fail or be cancelled; never leave its exception unretrieved.
     task.add_done_callback(lambda t: t.cancelled() or t.exception())
@@ -1622,18 +1639,19 @@ async def st_ai_discussion_next(req: Request) -> JSONResponse:
         return JSONResponse({"error": "no discussion open — call /st/ai/discussion/start"}, status_code=409)
 
     living = game.living_ids()
+    speakers = [p.player_id for p in game.state.players]   # the dead talk too (ghosts)
     if not living:
         return JSONResponse({"ok": True, "done": True, "reason": "no living players"})
     if d["turn"] >= d["hard_cap"]:
         emit("phase_note", text="discussion reached its turn cap")
         return JSONResponse({"ok": True, "done": True, "reason": "turn cap"})
-    for s in living:                                  # keep trackers in step with the living set
+    for s in speakers:                                # keep trackers in step with the table
         d["spoken"].setdefault(s, 0); d["last_idx"].setdefault(s, None)
 
     seat = None
     try:
         override = body.get("seat")
-        if override is not None and int(override) in living:
+        if override is not None and int(override) in speakers:
             seat = int(override)
     except Exception:
         seat = None
@@ -1648,7 +1666,7 @@ async def st_ai_discussion_next(req: Request) -> JSONResponse:
         try:
             seat = await asyncio.wait_for(
                 pf["task"] if fresh else
-                _director_pick(game, living, d["spoken"], d["last_idx"], d["turn"], d["hard_cap"]),
+                _director_pick(game, speakers, d["spoken"], d["last_idx"], d["turn"], d["hard_cap"]),
                 _TALK_CALL_TIMEOUT)
         except Exception as exc:   # a real moderator failure (after JSON retries) — surface and stop
             LOGGER.exception("discussion director failed")
@@ -1666,7 +1684,7 @@ async def st_ai_discussion_next(req: Request) -> JSONResponse:
              text=f"{game.player(seat).name} hasn't spoken yet — giving them the floor before the day closes")
 
     try:
-        alias, system, user = _AI_DAY.speak_prompt(game, seat)
+        alias, system, user = _AI_DAY.speak_prompt(game, seat, progress=(d["turn"] + 1, d["hard_cap"]))
         text = await _stream_text(seat, "speak", alias, system, user, max_tokens=1800, temperature=0.6)
     except Exception as exc:
         LOGGER.exception("discussion speak failed seat=%s", seat)

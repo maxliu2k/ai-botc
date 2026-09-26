@@ -134,15 +134,15 @@ RAINBOW_IDENTITIES: Dict[str, Dict[str, str]] = {
         "color": "#ef7f1a",
         "voice": "Jessica",
         "pronoun": "she",
-        "personality": "You are warm and talkative. You draw quiet players out with direct "
-                       "questions and you notice who is avoiding being pinned down.",
+        "personality": "You are warm and funny. You build a small circle of trust in private, "
+                       "you're generous with jokes, and you're slow to accuse anyone.",
     },
     "Yellow": {
         "color": "#e3c317",
         "voice": "Laura",
         "pronoun": "she",
-        "personality": "You are cheerful and a little scattered, but you remember exactly what "
-                       "people claimed and you bring up old contradictions at awkward moments.",
+        "personality": "You are cheerful and chatty, and you remember exactly what everyone "
+                       "claimed; you bring up old contradictions at awkward moments.",
     },
     "Green": {
         "color": "#3aad4e",
@@ -155,15 +155,16 @@ RAINBOW_IDENTITIES: Dict[str, Dict[str, str]] = {
         "color": "#17aebc",
         "voice": "Alice",
         "pronoun": "she",
-        "personality": "You are precise and a little cold. You reason out loud in clear steps "
-                       "and you ask for specifics whenever someone is vague.",
+        "personality": "You are the table's theorist. You think out loud about which setups "
+                       "fit what's been claimed (Outsider counts, which Minion could explain a "
+                       "result) rather than grilling people.",
     },
     "Blue": {
         "color": "#3070d4",
         "voice": "Daniel",
         "pronoun": "he",
-        "personality": "You are calm and organised. You summarise the table's state, keep track "
-                       "of who has not spoken, and try to structure the day.",
+        "personality": "You are cautious. You keep your information close, share it privately "
+                       "with people you trust, and say little in public until it matters.",
     },
     "Purple": {
         "color": "#8b3fd4",

@@ -15,6 +15,7 @@ is exactly what the identity scaffolding in ``build_observation`` exposes.
 from __future__ import annotations
 
 import json
+import re
 import os
 from typing import Any, Dict, List
 
@@ -68,7 +69,49 @@ def _script_sheet() -> str:
     return "\n".join(lines)
 
 
-RULES = RULES + PROCEDURE + PRONOUN_NOTE + _script_sheet()
+# How real tables play, distilled from six recorded human games (see TABLE_PLAN.md). Without
+# it the seats fell back on Mafia habits: public discussion looped on demanding hard claims.
+TABLE_NORMS = (
+    "\n\nHOW EXPERIENCED PLAYERS PLAY (the table's norms):\n"
+    "- Most real talk happens in private chats: soft claims, trading roles with someone you trust, "
+    "a small circle of trust. Public talk is shorter.\n"
+    "- Claiming is about timing and role. Low-risk roles (many Outsiders) often claim early so the "
+    "table can count Outsiders. Info roles usually share privately first: announcing a result early "
+    "lets evil fit its claims and kills around it. Soft claims can be partial (\"I'm an Outsider\", "
+    "\"I got info on night one\", \"I wake each night\"). Late in the game, when the day count "
+    "demands it, everyone claims.\n"
+    "- If someone declines to share, accept it and move on. Don't keep demanding claims; if you "
+    "really want to press someone, nominate them.\n"
+    "- In public, reason about which setups fit: how many Outsiders have been heard of, whether it "
+    "could be a Baron game, what a claimed number implies, whose information might be wrong (Drunk, "
+    "poisoned), including your own.\n"
+    "- Nominations are how the table applies pressure and gathers information. Nominating someone "
+    "just to hear them out is normal, and so is nominating yourself if your role is spent or "
+    "low-risk. Failed votes are normal. Vote yes only if you'd be content to see that player die "
+    "today.\n"
+    "- Choose executions for what they'll teach you, and count the days (day_count in your "
+    "context). A day with no execution is a choice: sometimes right, sometimes a wasted day.\n"
+    "- Good players may use a cover claim to protect a fragile or valuable role, and reveal it when "
+    "it matters. Good can steer the Demon too: looking a little suspicious can keep you alive as a "
+    "frame.\n"
+    "- Read behaviour as well as words: who has talked privately with whom, who rushes, who ties or "
+    "dodges votes, and claims that fit other people's information a little too neatly.\n"
+    "- The dead keep playing: they talk, share what they learned and hold one ghost vote, but can't "
+    "nominate."
+)
+# Evil-only guidance, from the same games. Goes in evil seats' context, never anyone else's.
+EVIL_PLAYBOOK = (
+    "You're evil. How strong evil teams play: coordinate early (the Demon gives each Minion a bluff "
+    "in the first private talk). Kill players nobody is talking about and leave the town's suspects "
+    "alive to be executed. If your claimed role gets information, invent information that fits its "
+    "ability exactly, write it in plan.strategy, and keep it consistent day to day; sloppy fake info "
+    "is what exposes evil. Avoid fitting other people's information too neatly: the town notices. A "
+    "Minion can offer itself up for execution to buy the Demon trust."
+)
+_KILL_TIP = ("Strong Demons usually kill someone nobody is talking about and leave the town's "
+             "suspects alive as frames, unless someone's information is closing in on them.\n")
+
+RULES = RULES + PROCEDURE + PRONOUN_NOTE + TABLE_NORMS + _script_sheet()
 
 
 def phase_line(game: "botc.BotcGame") -> str:
@@ -112,7 +155,8 @@ VOICE = (
     "the thing. Banter and needle each other — a real table is social, not a courtroom — but "
     "every line should still do work for your alignment."
     "\n\nDON'T SOUND SCRIPTED: never open the way you opened your last lines (they are in "
-    "your_last_lines), and don't pick up other players' pet phrases — say it your own way. Ask "
+    "your_last_lines), and don't pick up other players' pet phrases — say it your own way. The "
+    "words in overused_today have already been used by several players today: don't use them. Ask "
     "at most ONE question, and only when you actually want that answer. Don't close by listing "
     "who hasn't spoken or asking the table where everyone is landing; the Storyteller runs the "
     "floor. It's fine to make your point and stop. One short paragraph, no line breaks."
@@ -215,6 +259,7 @@ class LLMNightAgent(botc.NightAgent):
             f"Players you may target (seat=name): {_menu(game, list(legal_targets))}.\n"
             + (f"Your evil team: {json.dumps(known_evil)}.\n" if known_evil else "")
             + (f"Your safe bluffs (NOT in play, safe to claim): {json.dumps(bluffs)}.\n" if bluffs else "")
+            + (_KILL_TIP if action == "kill" else "")
             + "Tell the Storyteller in plain words what you want to do tonight — name your target(s) "
               "clearly. The Storyteller can already see the whole Grimoire — every role, alignment, "
               "and your team — so don't recap who your allies are or lay out your long game; just "
@@ -491,6 +536,76 @@ _TALK_SCHEMA = {
 }
 
 
+def _day_count(game: "botc.BotcGame") -> Dict[str, Any]:
+    """The arithmetic players do in their heads. Evil wins at two alive and the Demon usually
+    kills every night, so each day with an execution costs good two players."""
+    alive = len(game.living_ids())
+    afford = max(0, (alive - 3) // 2)
+    return {
+        "alive": alive,
+        "wrong_executions_good_can_afford": afford,
+        "final_day": ("today" if alive <= 4 else
+                      f"in {afford} more day(s), if every day has an execution"),
+        "note": ("Rough: assumes a Demon kill every night. A day with no execution costs a day but "
+                 "no player; the Mayor, Scarlet Woman and star-passes can change the count."),
+    }
+
+
+def _talk_pairings(game: "botc.BotcGame") -> List[Dict[str, Any]]:
+    """Who talked privately with whom (never what). Public at a real table, and evidence: a player
+    who never talks privately couldn't have received bluffs from a Demon, for one."""
+    turns: Dict[tuple, List[List[int]]] = {}
+    for w in game.state.whisper_log:
+        ps = w.get("participants") or []
+        if len(ps) >= 2 and w.get("day") is not None:
+            turns.setdefault((w.get("day"), w.get("turn") or 0), []).append(ps)
+    everyone = [p.player_id for p in game.state.players]
+    out = []
+    for key in sorted(turns)[-9:]:
+        groups = turns[key]
+        talked = {s for g in groups for s in g}
+        out.append({"day": key[0], "turn": key[1],
+                    "pairs": [" & ".join(game.player(s).name for s in g) for g in groups],
+                    "not_in_a_talk": [game.player(s).name for s in everyone if s not in talked]})
+    return out
+
+
+# Words so ordinary they say nothing about who is echoing whom.
+_ECHO_STOP = set("""
+about after again all also always and any anyone anything are around back been before being both
+but can cant could didnt does doesnt doing done dont each even every everyone feel feels first from
+game going gonna good got had has have having here hers him his how ill im into its ive just keep
+know last least left let lets like little long look made make many maybe might more most much must
+need never next nice night nobody none nothing now off okay one only other our out over people
+pretty probably put quite really right said same say see seems should since some someone something
+still sure take talk tell than thank thanks that thats the their them then there theyre they thing
+things think this those though through today told tonight too two until very want wants was way
+well were what whats when where which while who whos why will with without wont would yeah yes yet
+you youre your yours
+day days vote votes voting nominate nominated nomination nominations claim claims claimed info
+evil demon minion minions townsfolk outsider outsiders execute executed execution kill killed
+player players storyteller town square private
+zero three four five seven eight nine
+""".split())
+
+
+def _overused_today(game: "botc.BotcGame") -> List[str]:
+    """Words at least three different players have already used in public today. Seats on one
+    shared model echo each other ("gift-wrap", "testable", "nothing's earned rope"); a general
+    "don't copy phrases" rule wasn't enough, so the context names the words outright."""
+    names = {p.name.lower() for p in game.state.players}
+    chars = {w for c in botc.CHARACTERS.values() for w in c.name.lower().split()}
+    speakers: Dict[str, set] = {}
+    for e in game.state.public_log:
+        if e.get("day") != game.state.day_number or e.get("speaker_id", -1) < 0:
+            continue
+        for w in set(re.findall(r"[a-z]+", str(e.get("text", "")).lower().replace("'", ""))):
+            if len(w) >= 4 and w not in _ECHO_STOP and w not in names and w not in chars:
+                speakers.setdefault(w, set()).add(e["speaker_id"])
+    hot = sorted(((len(v), w) for w, v in speakers.items() if len(v) >= 3), reverse=True)
+    return [w for _, w in hot[:12]]
+
+
 def _who(game: "botc.BotcGame", seat: Any) -> Any:
     """'seat N Name' for a 0-based engine seat; passes anything else through."""
     return f"seat {_seat_out(seat)} {game.player(seat).name}" if isinstance(seat, int) else seat
@@ -528,6 +643,9 @@ def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
                       else f"Day {d.get('day_number')}")}
             for d in obs.get("deaths", [])
         ],
+        "day_count": _day_count(game),
+        "overused_today": _overused_today(game),
+        "private_talks_so_far": _talk_pairings(game),
         # This seat's own last few public lines, so "don't open the way you did last time"
         # has something concrete to check against.
         "your_last_lines": [e["text"] for e in game.state.public_log
@@ -557,6 +675,13 @@ def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
             for w in obs.get("my_whispers", []) if w.get("day") == game.state.day_number
         ][-8:],
     }
+    me = game.player(player_id)
+    if not me.alive:
+        ctx["you_are_dead"] = ("You are dead, a ghost. You still talk, share what you learned and take "
+                               "part in private talks; you can't nominate; your one ghost vote is "
+                               + ("still available." if me.ghost_vote_available else "spent."))
+    if me.team in botc.EVIL_TEAMS:
+        ctx["evil_playbook"] = EVIL_PLAYBOOK
     if obs.get("known_evil"):
         # Renumber to the 1-based board the rest of this context uses — these rows carry raw
         # engine indices, and a teammate listed as "player_id 2" while the same player is
@@ -645,9 +770,11 @@ class LLMDayAgent(botc.DayAgent):
         _set_beliefs(game, player_id, data)
         return game.player(player_id).beliefs
 
-    def speak_prompt(self, game: "botc.BotcGame", player_id: int):
+    def speak_prompt(self, game: "botc.BotcGame", player_id: int, progress: Any = None):
         """(alias, system, user) for a PLAIN-TEXT public statement — used by the streaming
-        path.  Same context as the JSON `speak` branch, but asks for the statement directly."""
+        path.  Same context as the JSON `speak` branch, but asks for the statement directly.
+        ``progress`` = (turn, cap) of the moderated discussion: early turns react and theorise,
+        late turns move toward who to nominate, so the talk heads somewhere instead of circling."""
         p = game.player(player_id)
         ctx = _day_context(game, player_id)
         system = (
@@ -657,11 +784,21 @@ class LLMDayAgent(botc.DayAgent):
             f"Game state (JSON):\n{json.dumps(ctx, ensure_ascii=False)}\n\n"
             f"{_beliefs_readonly(game, player_id)}"
         )
+        if progress:
+            turn, cap = progress
+            stage = (f"(Public turn {turn} of about {cap}.) "
+                     + ("It's early in the day: react to what's been said, give a read, or float a "
+                        "theory about the setup." if turn <= max(2, cap // 2) else
+                        "The day is getting on: say who you'd want to nominate once nominations "
+                        "open and why, or argue for holding off. Don't nominate yet; that waits for "
+                        "the Storyteller."))
+        else:
+            stage = ("React to what's been said, give a read, or float a theory about the setup; or, "
+                     "if the day is getting on, say who you'd want to nominate once nominations open.")
         user = (
-            "It's your turn to talk in the town square. Say something that moves the day: back or "
-            "challenge a claim, answer whoever just named you, or push your read — and make it sound "
-            "like you, talking to people you know. 1-3 sentences. Reply with just what you say out "
-            "loud — no quotes, no JSON, no stage directions."
+            f"It's your turn to talk in the town square. {stage} Say it the way you would at a real "
+            "table: 1-2 short sentences; a fragment or a joke is fine. Reply with just what you say "
+            "out loud — no quotes, no JSON, no stage directions."
         )
         return p.model_alias, system, user
 
@@ -670,7 +807,7 @@ class LLMDayAgent(botc.DayAgent):
         if it wants an execution it says 'I nominate <name>' and the Storyteller acts on it."""
         p = game.player(player_id)
         ctx = _day_context(game, player_id)
-        living = [i for i in game.living_ids() if i != player_id]
+        candidates = game.living_ids()   # includes yourself: self-nomination is legal and sometimes smart
         system = (
             f"{RULES}{VOICE}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
             f"{botc.CHARACTERS[p.believed_character].name} "
@@ -679,10 +816,12 @@ class LLMDayAgent(botc.DayAgent):
             f"{_beliefs_readonly(game, player_id)}"
         )
         user = (
-            "Nominations are open. If you want to put someone up for execution, say clearly "
-            "\"I nominate <name>\" and give your reason; otherwise say why you're holding / passing. "
-            f"Living players you could nominate: {_menu(game, living)}. "
-            "1-3 sentences, plain text — no JSON."
+            "Nominations are open. Most days see several nominations even when nobody dies: "
+            "nominating someone to hear them defend themselves is how the table gathers information, "
+            "and you can nominate yourself if your role is spent or low-risk. You can also pass. If you "
+            "nominate, say clearly \"I nominate <name>\" with one line of why. "
+            f"Players you could nominate: {_menu(game, candidates)}. "
+            "1-2 sentences, plain text — no JSON."
         )
         return p.model_alias, system, user
 
@@ -702,11 +841,13 @@ class LLMDayAgent(botc.DayAgent):
         )
 
         if kind == "private_pick":
-            others = [i for i in game.living_ids() if i != player_id]
+            others = [q.player_id for q in game.state.players if q.player_id != player_id]
             user = (
-                "Private-talk turn: choose ONE other living player to have a private 1:1 conversation "
-                "with this turn — to coordinate, trade information, or persuade as your alignment needs. "
-                "Everyone gets a partner: if yours is taken, you'll be paired with someone else. "
+                "Private-talk turn: choose ONE other player to have a private 1:1 conversation with "
+                "this turn (the dead count: ghosts still talk and may have learned things), to "
+                "coordinate, trade information, or persuade as your alignment needs. Trading roles "
+                "with someone you trust is normal; so is keeping yours close. Everyone gets a partner: "
+                "if yours is taken, you'll be paired with someone else. "
                 f"Candidates (seat=name): {_menu(game, others)}. "
                 "Set \"target\" to a seat number, with a one-line \"reason\"."
             )
@@ -722,7 +863,8 @@ class LLMDayAgent(botc.DayAgent):
             user = (
                 f"You are in a PRIVATE 1:1 conversation with {partner_name} (seat {_seat_out(partner) if isinstance(partner, int) else '?'}). Only the two "
                 f"of you hear this — the rest of the table cannot (though the Storyteller sees all). Use it "
-                f"as your alignment needs: evil coordinates lies and bluffs here; good trades real reads.\n"
+                f"as your alignment needs: evil coordinates lies and bluffs here; good trades real reads. "
+                f"Trading roles (a \"role swap\") with someone you trust is normal.\n"
                 f"Conversation so far:\n{convo}\n\n"
                 f"Write your next message (1-3 sentences), plain text. If you want to END the conversation, "
                 f"make \"Disengage.\" (exactly, on its own) the last thing you write."
@@ -791,11 +933,13 @@ class LLMDayAgent(botc.DayAgent):
             nominee = request.get("nominee")
             nominee_name = game.player(nominee).name if isinstance(nominee, int) else "?"
             user = (
-                f"A vote is underway to execute seat {nominee} ({nominee_name}). "
+                f"A vote is underway to execute seat "
+                f"{_seat_out(nominee) if isinstance(nominee, int) else '?'} ({nominee_name}). "
                 f"Votes so far (yes): {request.get('yes_so_far', 0)}; "
                 f"threshold to put on the block: {ctx['execution_threshold']}. "
-                f"Set \"vote\" true to raise your hand, false to abstain, with a brief \"statement\". "
-                f"You updated your memory just before this vote — act on it; don't rewrite it now."
+                f"Raise your hand only if you would be content to see {nominee_name} die today; a "
+                f"failed vote is normal. Set \"vote\" true to raise your hand, false to abstain, with "
+                f"a brief \"statement\"."
             )
             data = await self._json(alias, system, user, _VOTE_SCHEMA, max_tokens=700)
             return {"vote": bool(data["vote"]), "statement": _clip(data.get("statement"), 300)}
