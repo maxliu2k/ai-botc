@@ -15,7 +15,6 @@ is exactly what the identity scaffolding in ``build_observation`` exposes.
 from __future__ import annotations
 
 import json
-import re
 import os
 from typing import Any, Dict, List
 
@@ -135,11 +134,8 @@ def _persona(name: str) -> str:
     line = model_registry.seat_personality(name)
     if not line:
         return ""
-    # Framed as a tendency: labelled "your manner" it was performed in EVERY line ("sorry, I
-    # zoned out", "state the exact wording"), which reads as a caricature, not a person.
-    return ("\n\nYour temperament (a tendency, not a script): {} Let it show over the course "
-            "of the game, not in every line. Never announce it, never reuse the wording of this "
-            "description, and don't repeat the same move or tic turn after turn.").format(line)
+    # Tics that come out of the persona are welcome: they make the table fun to watch.
+    return "{}Your manner at the table: {}".format("\n\n", line)
 
 # How the seats should SOUND. Without this they narrate their own reasoning like a report
 # ("Based on the available information, I assess that...") instead of talking like someone
@@ -154,10 +150,8 @@ VOICE = (
     "hedge like a chatbot ('Based on the available information...', 'As an AI...'); just say "
     "the thing. Banter and needle each other — a real table is social, not a courtroom — but "
     "every line should still do work for your alignment."
-    "\n\nDON'T SOUND SCRIPTED: never open the way you opened your last lines (they are in "
-    "your_last_lines), and don't pick up other players' pet phrases — say it your own way. The "
-    "words in overused_today have already been used by several players today: don't use them. Ask "
-    "at most ONE question, and only when you actually want that answer. Don't close by listing "
+    "\n\nKEEP IT MOVING: ask at most ONE question, and only when you actually want that "
+    "answer. Don't close by listing "
     "who hasn't spoken or asking the table where everyone is landing; the Storyteller runs the "
     "floor. It's fine to make your point and stop. One short paragraph, no line breaks."
 )
@@ -570,42 +564,6 @@ def _talk_pairings(game: "botc.BotcGame") -> List[Dict[str, Any]]:
     return out
 
 
-# Words so ordinary they say nothing about who is echoing whom.
-_ECHO_STOP = set("""
-about after again all also always and any anyone anything are around back been before being both
-but can cant could didnt does doesnt doing done dont each even every everyone feel feels first from
-game going gonna good got had has have having here hers him his how ill im into its ive just keep
-know last least left let lets like little long look made make many maybe might more most much must
-need never next nice night nobody none nothing now off okay one only other our out over people
-pretty probably put quite really right said same say see seems should since some someone something
-still sure take talk tell than thank thanks that thats the their them then there theyre they thing
-things think this those though through today told tonight too two until very want wants was way
-well were what whats when where which while who whos why will with without wont would yeah yes yet
-you youre your yours
-day days vote votes voting nominate nominated nomination nominations claim claims claimed info
-evil demon minion minions townsfolk outsider outsiders execute executed execution kill killed
-player players storyteller town square private
-zero three four five seven eight nine
-""".split())
-
-
-def _overused_today(game: "botc.BotcGame") -> List[str]:
-    """Words at least three different players have already used in public today. Seats on one
-    shared model echo each other ("gift-wrap", "testable", "nothing's earned rope"); a general
-    "don't copy phrases" rule wasn't enough, so the context names the words outright."""
-    names = {p.name.lower() for p in game.state.players}
-    chars = {w for c in botc.CHARACTERS.values() for w in c.name.lower().split()}
-    speakers: Dict[str, set] = {}
-    for e in game.state.public_log:
-        if e.get("day") != game.state.day_number or e.get("speaker_id", -1) < 0:
-            continue
-        for w in set(re.findall(r"[a-z]+", str(e.get("text", "")).lower().replace("'", ""))):
-            if len(w) >= 4 and w not in _ECHO_STOP and w not in names and w not in chars:
-                speakers.setdefault(w, set()).add(e["speaker_id"])
-    hot = sorted(((len(v), w) for w, v in speakers.items() if len(v) >= 3), reverse=True)
-    return [w for _, w in hot[:12]]
-
-
 def _who(game: "botc.BotcGame", seat: Any) -> Any:
     """'seat N Name' for a 0-based engine seat; passes anything else through."""
     return f"seat {_seat_out(seat)} {game.player(seat).name}" if isinstance(seat, int) else seat
@@ -644,12 +602,7 @@ def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
             for d in obs.get("deaths", [])
         ],
         "day_count": _day_count(game),
-        "overused_today": _overused_today(game),
         "private_talks_so_far": _talk_pairings(game),
-        # This seat's own last few public lines, so "don't open the way you did last time"
-        # has something concrete to check against.
-        "your_last_lines": [e["text"] for e in game.state.public_log
-                            if e.get("speaker_id") == player_id][-4:],
         # The FULL day's public log (current day only) — within a day the seat reasons
         # from the raw discussion, not a digest; the digest (beliefs) is for cross-day.
         "today_log": [
@@ -789,12 +742,13 @@ class LLMDayAgent(botc.DayAgent):
             stage = (f"(Public turn {turn} of about {cap}.) "
                      + ("It's early in the day: react to what's been said, give a read, or float a "
                         "theory about the setup." if turn <= max(2, cap // 2) else
-                        "The day is getting on: say who you'd want to nominate once nominations "
-                        "open and why, or argue for holding off. Don't nominate yet; that waits for "
-                        "the Storyteller."))
+                        "The day is getting on: if the Storyteller has announced that nominations "
+                        "are open, you may nominate now (\"I nominate <name>\"); if not, say who "
+                        "you'd want to nominate once they open, and why. Or argue for holding off."))
         else:
             stage = ("React to what's been said, give a read, or float a theory about the setup; or, "
-                     "if the day is getting on, say who you'd want to nominate once nominations open.")
+                     "if the day is getting on, say who you'd want to nominate (or nominate them, if "
+                     "the Storyteller has announced nominations are open).")
         user = (
             f"It's your turn to talk in the town square. {stage} Say it the way you would at a real "
             "table: 1-2 short sentences; a fragment or a joke is fine. Reply with just what you say "
