@@ -3637,8 +3637,7 @@ function endNomination(newBlock, oldBlock){
   // PUBLISH THE HANDS. Votes in BOTC are public — the whole table sees who went up — but in
   // ST mode nothing wrote the result into the game's public log, so the seats never learned
   // who voted for whom (they only knew what players SAID about it). One narrator line makes
-  // the record part of every seat's live context and its end-of-day memory. Casting stays
-  // blind (simultaneous); only the SHOWN hands become public, exactly like the real game.
+  // the record part of every seat's log.
   if(faced || votes.size){
     const aName=aliasOf(seats[nomination.nominator]&&seats[nomination.nominator].name),
           dName=aliasOf(seats[nomination.nominee]&&seats[nomination.nominee].name);

@@ -61,7 +61,9 @@ def _script_sheet() -> str:
     # should produce when faking one.
     groups = [("TOWNSFOLK", botc.TEAM_TOWNSFOLK), ("OUTSIDERS", botc.TEAM_OUTSIDER),
               ("MINIONS", botc.TEAM_MINION), ("DEMON", botc.TEAM_DEMON)]
-    lines = ["\n\nSCRIPT SHEET (public: every player has it; not every character is in play):"]
+    lines = ["\n\nSCRIPT SHEET (public: every player has it; not every character is in play). "
+             "\"Each night*\" means every night except the first: on Night 1 the Imp does not kill and "
+             "the Monk does not protect, so a quiet first night tells you nothing."]
     for label, team in groups:
         lines.append(f"{label}:")
         lines += [f"- {c.name}: {c.ability}" for c in botc.CHARACTERS.values() if c.team == team]
@@ -93,8 +95,8 @@ TABLE_NORMS = (
     "- Good players may use a cover claim to protect a fragile or valuable role, and reveal it when "
     "it matters. Good can steer the Demon too: looking a little suspicious can keep you alive as a "
     "frame.\n"
-    "- Read behaviour as well as words: who has talked privately with whom, who rushes, who ties or "
-    "dodges votes, and claims that fit other people's information a little too neatly.\n"
+    "- Read behaviour as well as words: who rushes, who ties or dodges votes, and claims that fit "
+    "other people's information a little too neatly.\n"
     "- The dead keep playing: they talk, share what they learned and hold one ghost vote, but can't "
     "nominate."
 )
@@ -545,25 +547,6 @@ def _day_count(game: "botc.BotcGame") -> Dict[str, Any]:
     }
 
 
-def _talk_pairings(game: "botc.BotcGame") -> List[Dict[str, Any]]:
-    """Who talked privately with whom (never what). Public at a real table, and evidence: a player
-    who never talks privately couldn't have received bluffs from a Demon, for one."""
-    turns: Dict[tuple, List[List[int]]] = {}
-    for w in game.state.whisper_log:
-        ps = w.get("participants") or []
-        if len(ps) >= 2 and w.get("day") is not None:
-            turns.setdefault((w.get("day"), w.get("turn") or 0), []).append(ps)
-    everyone = [p.player_id for p in game.state.players]
-    out = []
-    for key in sorted(turns)[-9:]:
-        groups = turns[key]
-        talked = {s for g in groups for s in g}
-        out.append({"day": key[0], "turn": key[1],
-                    "pairs": [" & ".join(game.player(s).name for s in g) for g in groups],
-                    "not_in_a_talk": [game.player(s).name for s in everyone if s not in talked]})
-    return out
-
-
 def _who(game: "botc.BotcGame", seat: Any) -> Any:
     """'seat N Name' for a 0-based engine seat; passes anything else through."""
     return f"seat {_seat_out(seat)} {game.player(seat).name}" if isinstance(seat, int) else seat
@@ -602,7 +585,6 @@ def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
             for d in obs.get("deaths", [])
         ],
         "day_count": _day_count(game),
-        "private_talks_so_far": _talk_pairings(game),
         # The FULL day's public log (current day only) — within a day the seat reasons
         # from the raw discussion, not a digest; the digest (beliefs) is for cross-day.
         "today_log": [
@@ -886,11 +868,19 @@ class LLMDayAgent(botc.DayAgent):
         if kind == "vote":
             nominee = request.get("nominee")
             nominee_name = game.player(nominee).name if isinstance(nominee, int) else "?"
+            raised = request.get("yes_names") or []
+            after = request.get("still_to_vote") or []
+            block = ctx["on_the_block"]
+            need = max(ctx["execution_threshold"], (block["votes"] + 1) if block else 0)
+            stakes = (f"{nominee_name} needs {need} hands to go on the block"
+                      + (f", replacing {block['name']} ({block['votes']}); exactly {block['votes']} ties "
+                         f"and clears the block" if block else "") + ". ")
             user = (
                 f"A vote is underway to execute seat "
-                f"{_seat_out(nominee) if isinstance(nominee, int) else '?'} ({nominee_name}). "
-                f"Votes so far (yes): {request.get('yes_so_far', 0)}; "
-                f"threshold to put on the block: {ctx['execution_threshold']}. "
+                f"{_seat_out(nominee) if isinstance(nominee, int) else '?'} ({nominee_name}). Hands go "
+                f"up one at a time, clockwise from {nominee_name}'s left. "
+                f"Raised so far: {', '.join(raised) or 'nobody'} ({len(raised)}). "
+                f"Still to vote after you: {', '.join(after) or 'nobody, you are last'}. {stakes}"
                 f"Raise your hand only if you would be content to see {nominee_name} die today; a "
                 f"failed vote is normal. Set \"vote\" true to raise your hand, false to abstain, with "
                 f"a brief \"statement\"."
