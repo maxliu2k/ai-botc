@@ -105,7 +105,7 @@ EVIL_PLAYBOOK = (
     "You're evil. How strong evil teams play: coordinate early (the Demon gives each Minion a bluff "
     "in the first private talk). Kill players nobody is talking about and leave the town's suspects "
     "alive to be executed. If your claimed role gets information, invent information that fits its "
-    "ability exactly, write it in plan.strategy, and keep it consistent day to day; sloppy fake info "
+    "ability exactly, and keep it consistent day to day; sloppy fake info "
     "is what exposes evil. Avoid fitting other people's information too neatly: the town notices. A "
     "Minion can offer itself up for execution to buy the Demon trust."
 )
@@ -246,49 +246,35 @@ class LLMNightAgent(botc.NightAgent):
         p = game.player(player_id)
         obs = game.build_observation(player_id)
         brief = _ACTION_BRIEF.get(action, f"Resolve your night action ({action}).")
-        system = (f"{RULES}{_persona(obs['self_name'])}\n\nYou are {obs['self_name']}, playing the {obs['self_character_name']} "
-                  f"({obs['self_team']}, {obs['self_alignment']}).\n\n{_beliefs_readonly(game, player_id)}")
-        known_evil = obs.get("known_evil")
-        bluffs = obs.get("bluffs")
         user = (
             f"Night {game.state.night_number}. {brief}\n"
             f"Players you may target (seat=name): {_menu(game, list(legal_targets))}.\n"
-            + (f"Your evil team: {json.dumps(known_evil)}.\n" if known_evil else "")
-            + (f"Your safe bluffs (NOT in play, safe to claim): {json.dumps(bluffs)}.\n" if bluffs else "")
             + (_KILL_TIP if action == "kill" else "")
             + "Tell the Storyteller in plain words what you want to do tonight — name your target(s) "
               "clearly. The Storyteller can already see the whole Grimoire — every role, alignment, "
               "and your team — so don't recap who your allies are or lay out your long game; just "
               "state the action. 1-2 sentences, no JSON."
         )
-        return p.model_alias, system, user
+        return p.model_alias, _seat_system(game, player_id), _seat_turn(game, player_id, user)
 
     async def decide(self, game: "botc.BotcGame", player_id: int, request: Dict[str, Any]) -> Dict[str, Any]:
         legal = [int(t) for t in (request.get("legal_targets") or [])]
         n = int(request.get("n_targets", 1))
         action = request.get("action", "")
         alias = game.player(player_id).model_alias
-        obs = game.build_observation(player_id)
         brief = _ACTION_BRIEF.get(action, f"Resolve your night action ({action}).")
-        system = (
-            f"{RULES}{_persona(obs['self_name'])}\n\nYou are {obs['self_name']}, playing the {obs['self_character_name']} "
-            f"({obs['self_team']}, {obs['self_alignment']}).\n\n{_beliefs_readonly(game, player_id)}"
-        )
-        known_evil = obs.get("known_evil")
         user = (
             f"Night {request.get('night_number')}.\n"
             f"{brief}\n"
             f"Legal targets (seat=name): {_menu(game, legal)}.\n"
-            + (f"Your evil team: {json.dumps(known_evil)}.\n" if known_evil else "")
             + f"Return JSON with exactly {n} seat number(s) in \"targets\" (choose from the legal seats "
             f"above) and a one-sentence \"reason\"."
         )
         # No fallback: call_model_json raises if the model cannot return valid JSON,
         # and a parsed-but-unusable answer raises below. A crash is a crash — never a
-        # heuristic quietly wearing the model's mask.  Memory isn't rewritten here — it
-        # consolidates once per day at the end of discussion.
+        # heuristic quietly wearing the model's mask.
         data = await avalon.call_model_json(
-            alias, system, user, json_schema=_NIGHT_SCHEMA,
+            alias, _seat_system(game, player_id), _seat_turn(game, player_id, user), json_schema=_NIGHT_SCHEMA,
             max_tokens=900, temperature=self.temperature
         )
         picks: List[int] = []
@@ -302,6 +288,8 @@ class LLMNightAgent(botc.NightAgent):
                 f"{alias} night action {action!r} returned targets={data.get('targets')!r}; "
                 f"need exactly {n} of legal seats {legal!r}"
             )
+        game.feed(f"Night {game.state.night_number}, your action ({action}): "
+                  + ", ".join(game.player(t).name for t in picks), to=[player_id])
         return {"targets": picks, "reason": _clip(data.get("reason"), 300)}
 
 
@@ -331,194 +319,6 @@ _SLAYER_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {"target": {"type": "integer"}}, "required": ["target"],
 }
-
-# --------------------------------------------------------------------------
-# Per-seat belief "grimoire" — the model's own subjective read of the table.
-# Model-authored: the seat writes and revises it on each of its own turns
-# (folded into the same call as the action, so it costs no extra round-trip).
-# A map keyed by seat is dynamic-key JSON the strict schema can't express, so
-# it's an array of per-player rows.  Stored on BotcPlayer.beliefs and fed back
-# to the seat next turn.  Never contains ground truth — only what the AI thinks.
-# --------------------------------------------------------------------------
-_BELIEF_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "properties": {
-        "players": {"type": "array", "items": {
-            "type": "object", "additionalProperties": False,
-            "properties": {
-                "seat": {"type": "integer"},
-                "claimed_role": {"type": "string"},                 # what they've publicly claimed ("" if none)
-                "candidates": {"type": "array", "items": {"type": "string"}},  # roles you haven't ruled out ([] = wide open)
-                "alignment_read": {"type": "string", "enum": ["good", "evil", "unknown"]},
-                "trust": {"type": "number"},                        # 0..1, how much you believe them
-                "bluffing": {"type": "string", "enum": ["yes", "no", "unsure"]},
-                "notes": {"type": "string"},
-            },
-            "required": ["seat", "claimed_role", "candidates", "alignment_read", "trust", "bluffing", "notes"],
-        }},
-        "prime_suspects": {"type": "array", "items": {"type": "integer"}},   # seats you most suspect are evil
-        "self_summary": {"type": "string"},                                  # one-line theory of the game (your READ)
-        # Your own PRIVATE PLAN — distinct from the read above.  What you INTEND to
-        # do: your agenda this phase and the concrete moves that serve it (the claim
-        # you'll make, who to nominate/vote, tonight's target, whom to protect/frame).
-        "plan": {
-            "type": "object", "additionalProperties": False,
-            "properties": {
-                "strategy": {"type": "string"},                              # your private agenda right now, and why
-                "next_moves": {"type": "array", "items": {"type": "string"}},  # concrete intended actions in order
-            },
-            "required": ["strategy", "next_moves"],
-        },
-    },
-    "required": ["players", "prime_suspects", "self_summary", "plan"],
-}
-
-
-def _with_beliefs(schema: Dict[str, Any]) -> Dict[str, Any]:
-    """Fold the belief grimoire into an action's response schema, so the model
-    returns its revised read alongside the action in one call."""
-    props = dict(schema["properties"]); props["beliefs"] = _BELIEF_SCHEMA
-    return {"type": "object", "additionalProperties": False, "properties": props,
-            "required": list(schema.get("required", [])) + ["beliefs"]}
-
-
-# Seen in a live test: rows for yourself in half the memories, "Quiet, need to draw out" written
-# before anyone had spoken publicly, "Townsfolk vague" as a claimed role, empty suspect lists
-# next to plans that target two seats, and nights numbered three different ways.
-_MEMORY_RULES = (
-    "\n\nMEMORY RULES: \"players\" has one row per OTHER player (alive or dead), never one for "
-    "yourself. Record only what was actually said or done, in public, in your private talks, or "
-    "by the Storyteller to you; if someone hasn't spoken or claimed yet, say exactly that rather "
-    "than describing behaviour you haven't seen. claimed_role is a character name from the script "
-    "sheet, or \"\" if they haven't claimed one; put soft or vague claims in notes. prime_suspects "
-    "lists the seats you actually suspect, consistent with your notes and plan. Name nights and "
-    "days by number exactly as \"now\" does (Night 1 is the first night; Day 1 follows it)."
-)
-
-
-def _beliefs_blurb(game: "botc.BotcGame", seat: int) -> str:
-    """The prompt fragment that shows the seat its current grimoire (or bootstraps
-    one) and asks it to revise the read this turn."""
-    b = game.player(seat).beliefs
-    if not b:
-        return ("You have not yet written your private grimoire. In \"beliefs\", start it now: "
-                "for each OTHER living seat give claimed_role (\"\" if none yet), candidates (roles you "
-                "cannot rule out for them; [] if wide open), alignment_read, trust 0-1, bluffing, and short "
-                "notes; prime_suspects (seats you most think are evil); a one-line self_summary (your READ "
-                "of the game); and a \"plan\" — your own PRIVATE agenda: plan.strategy (what you're trying "
-                "to achieve and why) and plan.next_moves (the concrete moves you intend — the claim you'll "
-                "make, who to nominate/vote, tonight's target, whom to protect or frame)." + _MEMORY_RULES)
-    return ("Your current private grimoire — revise it with everything you now know: narrow candidates, "
-            "flag bluffs, adjust trust and suspects, keep self_summary as your READ, and UPDATE your "
-            "\"plan\" (strategy + concrete next_moves) to reflect your latest agenda."
-            + _MEMORY_RULES + "\n\nYour grimoire so far:\n" + json.dumps(b, ensure_ascii=False))
-
-
-# A memory update is only worth its (expensive) call when enough NEW information has
-# arrived for the seat.  New private talks / night info always warrant one; public
-# statements are batched — a lone nomination line doesn't force a full-table rewrite,
-# since voters still SEE it in their live context (today_log).  The seat's own recent
-# action also counts toward this, so "a seat that just spoke" is naturally skipped.
-_REFLECT_PUBLIC_THRESHOLD = 3
-
-
-def _memory_watermark(game: "botc.BotcGame", seat: int) -> Dict[str, int]:
-    """A snapshot of everything this seat's memory depends on, as counts, so we can
-    tell whether anything new has arrived since it last wrote its grimoire."""
-    st = game.state
-    return {
-        "public": len(st.public_log),
-        "private": sum(1 for w in st.whisper_log if seat in w.get("participants", [])),
-        "info": sum(1 for e in st.night_info_log if e.get("recipient") == seat),
-        "day": st.day_number,
-    }
-
-
-def _set_beliefs(game: "botc.BotcGame", seat: int, b: Any) -> None:
-    """Persist a grimoire on the seat AND stamp its memory watermark, so a later
-    reflect can tell this seat is already current."""
-    if isinstance(b, dict):
-        p = game.player(seat)
-        p.beliefs = b
-        p.mem_watermark = _memory_watermark(game, seat)
-
-
-def reflect_due(game: "botc.BotcGame", seat: int) -> bool:
-    """Would a memory update actually change anything worth the call?  True if the seat
-    has new private talk / night info, has crossed into a new day, or has accumulated
-    enough new public statements since it last wrote its memory.  A never-updated seat
-    is always due."""
-    wm = getattr(game.player(seat), "mem_watermark", None)
-    if not wm:
-        return True
-    now = _memory_watermark(game, seat)
-    # New private talk or night info is always worth a memory update.  (Counts are
-    # cumulative across days, so a new day's activity is detected here without a day
-    # check — and a *quiet* new day, with nothing new, is correctly left alone.)
-    if now["private"] > wm["private"] or now["info"] > wm["info"]:
-        return True
-    return (now["public"] - wm["public"]) >= _REFLECT_PUBLIC_THRESHOLD
-
-
-def _beliefs_shift(b: Any, delta: int) -> Any:
-    """Renumber the seat references inside a belief grimoire by ``delta``.
-
-    Models author these against the 1-BASED board they're shown; everything downstream (the
-    ST's belief panel, which looks seats up by index) is 0-based.  This converts at the
-    boundary, so a model's "seat 3" and the ST's "Seat 3" are the same player.
-    """
-    if not isinstance(b, dict):
-        return b
-    out = dict(b)
-    rows = out.get("players")
-    if isinstance(rows, list):
-        new_rows = []
-        for r in rows:
-            if isinstance(r, dict) and isinstance(r.get("seat"), (int, float)) and not isinstance(r.get("seat"), bool):
-                r = dict(r); r["seat"] = int(r["seat"]) + delta
-            new_rows.append(r)
-        out["players"] = new_rows
-    sus = out.get("prime_suspects")
-    if isinstance(sus, list):
-        out["prime_suspects"] = [int(x) + delta for x in sus
-                                 if isinstance(x, (int, float)) and not isinstance(x, bool)]
-    return out
-
-
-def _store_beliefs(game: "botc.BotcGame", seat: int, data: Dict[str, Any]) -> None:
-    """Pop the returned grimoire out of the action payload and persist it on the seat.
-    The model wrote 1-based seats; storage is 0-based."""
-    _set_beliefs(game, seat, _beliefs_shift(data.pop("beliefs", None), -1))
-
-
-def _belief_budget(game: "botc.BotcGame") -> int:
-    """Token ceiling for any call that emits the belief grimoire.  It carries one row
-    per other living seat plus a plan, so it scales with the table — and it must clear
-    a REASONING model's thinking too (e.g. DeepSeek spends most of a small budget on
-    reasoning, truncating the JSON mid-grimoire so the strict schema fails and retries
-    burn out).  Generous headroom is free: the ceiling only costs the tokens actually
-    generated, so non-reasoning models still finish in ~700."""
-    # Env-tunable because this is the most expensive call in the game and a local
-    # model generates it at single-digit tokens/sec -- 5.4k tokens is ~18 minutes.
-    base = int(os.environ.get('BOTC_BELIEF_BASE', '3000'))
-    per_seat = int(os.environ.get('BOTC_BELIEF_PER_SEAT', '200'))
-    return base + per_seat * len(game.living_ids())
-
-
-def _beliefs_readonly(game: "botc.BotcGame", seat: int) -> str:
-    """Show the seat its current grimoire as context WITHOUT asking it to rewrite it
-    (used on turns that don't author beliefs — partner picks and private-talk lines)."""
-    b = game.player(seat).beliefs
-    if not b:
-        return "You have not yet formed a private read of the table."
-    return "Your current private read of the table:\n" + json.dumps(b, ensure_ascii=False)
-
-
-# No day action authors the grimoire any more.  Memory updates ONCE per day, at the
-# end of all discussion (reflect over the whole day's log) — see _run_public_discussion.
-# During the day every action just READS its grimoire (last day's) plus the full live
-# day log, so it reasons from raw text within the day and from the digest across days.
-_BELIEF_KINDS: set = set()
 
 _PICK_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -552,75 +352,27 @@ def _who(game: "botc.BotcGame", seat: Any) -> Any:
     return f"seat {_seat_out(seat)} {game.player(seat).name}" if isinstance(seat, int) else seat
 
 
-def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
-    """A compact, token-bounded snapshot of what the player can reason over."""
+_MEMORY_NOTE = (
+    "\n\nYOUR MEMORY: every turn you are shown everything you have seen and said this game, in "
+    "order: the public talk, your private talks, and what you and the Storyteller said to each "
+    "other. Your private thinking does not carry over between turns, so keep your story "
+    "straight from what you have already said."
+)
+
+
+def _seat_brief(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
+    """What this seat knows from the start. Almost never changes, so it stays in the cached prefix."""
     obs = game.build_day_observation(player_id)
-    ctx: Dict[str, Any] = {
-        "you": {
-            "seat": _seat_out(player_id), "name": obs["self_name"],
-            "character": obs["self_character_name"], "team": obs["self_team"],
-            "ability": botc.CHARACTERS[game.player(player_id).believed_character].ability,
-            "alignment": obs["self_alignment"], "alive": obs["alive"],
-        },
-        "now": phase_line(game),
-        "day": obs["day_number"],
-        "living": {str(_seat_out(i)): game.player(i).name for i in obs["living_player_ids"]},
-        "alive_count": obs["alive_count"],
-        "execution_threshold": obs["execution_threshold"],
-        # Board numbering + names: the engine stores these 0-based, and they reached the seats
-        # raw. Harmless while ST mode never recorded them; wrong seat once it does.
-        "on_the_block": (None if obs["on_the_block"] is None else
-                         {"seat": _seat_out(obs["on_the_block"]), "name": game.player(obs["on_the_block"]).name,
-                          "votes": obs["on_the_block_tally"]}),
-        "nominations_today": [
-            {"nominator": _who(game, n.get("nominator")), "nominee": _who(game, n.get("nominee")),
-             "votes": n.get("yes"), "voters": [_who(game, v) for v in n.get("voters", [])],
-             "needed": n.get("threshold"), "went_on_block": n.get("on_block")}
-            for n in obs["nominations_today"]
-        ],
-        "deaths": [
-            {"seat": _seat_out(d["player_id"]), "name": d.get("name"), "cause": d.get("cause"),
-             "when": (f"Night {d.get('night_number')}" if "NIGHT" in (d.get("phase") or "")
-                      else f"Day {d.get('day_number')}")}
-            for d in obs.get("deaths", [])
-        ],
-        "day_count": _day_count(game),
-        # The FULL day's public log (current day only) — within a day the seat reasons
-        # from the raw discussion, not a digest; the digest (beliefs) is for cross-day.
-        "today_log": [
-            {"who": e["speaker_name"], "text": e["text"], "kind": e["kind"]}
-            for e in obs["today_public_log"]
-        ][-150:],
-        # Night-info payloads name other players by raw index (the Butler's master, the
-        # Demon's minions, fellow minions...). Renumber those to 1-based too, or a seat's own
-        # private information would point at the wrong player.
-        "your_night_info": [
-            {"night": e["night"], "kind": e["kind"], "payload": _payload_seats_out(e["payload"])}
-            for e in obs["my_night_info"]
-        ],
-        # Private 1:1 talks this seat took part in — full text, but only for the CURRENT
-        # day.  Each talk already triggers a reflect the moment it ends, so earlier days'
-        # talks are captured in this seat's beliefs; we don't re-pay to ship their raw
-        # text every turn forever (mirrors today_log dropping prior days' public text).
-        "your_private_talks": [
-            {"day": w.get("day"), "turn": w.get("turn"),
-             "with": [game.player(i).name for i in w.get("participants", []) if i != player_id],
-             "messages": [{"who": m.get("speaker_name"), "text": m.get("text")}
-                          for m in w.get("messages", [])]}
-            for w in obs.get("my_whispers", []) if w.get("day") == game.state.day_number
-        ][-8:],
-    }
     me = game.player(player_id)
-    if not me.alive:
-        ctx["you_are_dead"] = ("You are dead, a ghost. You still talk, share what you learned and take "
-                               "part in private talks; you can't nominate; your one ghost vote is "
-                               + ("still available." if me.ghost_vote_available else "spent."))
+    ctx: Dict[str, Any] = {
+        "character": obs["self_character_name"], "team": obs["self_team"],
+        "ability": botc.CHARACTERS[me.believed_character].ability,
+        "alignment": obs["self_alignment"],
+    }
     if me.team in botc.EVIL_TEAMS:
         ctx["evil_playbook"] = EVIL_PLAYBOOK
     if obs.get("known_evil"):
-        # Renumber to the 1-based board the rest of this context uses — these rows carry raw
-        # engine indices, and a teammate listed as "player_id 2" while the same player is
-        # "seat 3" everywhere else is exactly the off-by-one that misaims a nomination.
+        # Renumber to the 1-based board: these rows carry raw engine indices.
         ctx["known_evil"] = [
             ({**e, "player_id": _seat_out(e["player_id"])}
              if isinstance(e, dict) and isinstance(e.get("player_id"), int) else e)
@@ -639,7 +391,6 @@ def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
                      "contradicted by the real player. Keep ONE for yourself and keep it "
                      "consistent all game. Your Minions did NOT receive bluffs: in your first "
                      "private talk with each Minion, give them one of the others to claim. "
-                     "Record in plan.strategy who is claiming which, and which one is still spare. "
                      "Never claim a role outside this list; it is probably in play and will be caught."),
         }
     elif game.player(player_id).team == botc.TEAM_MINION:
@@ -648,10 +399,62 @@ def _day_context(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
             "note": ("You have no bluffs of your own; only your Demon knows 3 characters that "
                      "are NOT in play. Talk to your Demon privately early and ask which one to "
                      "claim, then claim exactly that. Until you have one, don't hard-claim a "
-                     "Townsfolk: an invented claim is probably held by a real player. Record "
-                     "your agreed claim in plan.strategy."),
+                     "Townsfolk: an invented claim is probably held by a real player."),
         }
     return ctx
+
+
+def _seat_system(game: "botc.BotcGame", player_id: int) -> str:
+    """The cached head of every call this seat makes: rules, voice, who it is."""
+    p = game.player(player_id)
+    return (f"{RULES}{VOICE}{_MEMORY_NOTE}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}.\n"
+            f"Your seat (JSON):\n{json.dumps(_seat_brief(game, player_id), ensure_ascii=False)}")
+
+
+def _seat_status(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
+    """The board right now. Changes constantly, so it goes after the log, outside the cache."""
+    obs = game.build_day_observation(player_id)
+    ctx: Dict[str, Any] = {
+        "now": phase_line(game),
+        "day": obs["day_number"],
+        "living": {str(_seat_out(i)): game.player(i).name for i in obs["living_player_ids"]},
+        "alive_count": obs["alive_count"],
+        "execution_threshold": obs["execution_threshold"],
+        "on_the_block": (None if obs["on_the_block"] is None else
+                         {"seat": _seat_out(obs["on_the_block"]), "name": game.player(obs["on_the_block"]).name,
+                          "votes": obs["on_the_block_tally"]}),
+        "nominations_today": [
+            {"nominator": _who(game, n.get("nominator")), "nominee": _who(game, n.get("nominee")),
+             "votes": n.get("yes"), "voters": [_who(game, v) for v in n.get("voters", [])],
+             "needed": n.get("threshold"), "went_on_block": n.get("on_block")}
+            for n in obs["nominations_today"]
+        ],
+        "deaths": [
+            {"seat": _seat_out(d["player_id"]), "name": d.get("name"), "cause": d.get("cause"),
+             "when": (f"Night {d.get('night_number')}" if "NIGHT" in (d.get("phase") or "")
+                      else f"Day {d.get('day_number')}")}
+            for d in obs.get("deaths", [])
+        ],
+        "day_count": _day_count(game),
+    }
+    if obs["my_night_info"]:   # headless games; in Storyteller games this arrives by chat and is in the log
+        ctx["your_night_info"] = [
+            {"night": e["night"], "kind": e["kind"], "payload": _payload_seats_out(e["payload"])}
+            for e in obs["my_night_info"]
+        ]
+    me = game.player(player_id)
+    if not me.alive:
+        ctx["you_are_dead"] = ("You are dead, a ghost. You still talk, share what you learned and take "
+                               "part in private talks; you can't nominate; your one ghost vote is "
+                               + ("still available." if me.ghost_vote_available else "spent."))
+    return ctx
+
+
+def _seat_turn(game: "botc.BotcGame", player_id: int, ask: str) -> str:
+    """One turn's user message. The log grows only at its end, so everything up to the last
+    turn's end is served from the provider's cache; only what follows it is new."""
+    return (f"EVERYTHING YOU HAVE SEEN AND SAID THIS GAME:\n{game.seat_log(player_id) or '(nothing yet)'}\n\n"
+            f"THE BOARD RIGHT NOW:\n{json.dumps(_seat_status(game, player_id), ensure_ascii=False)}\n\n{ask}")
 
 
 class LLMDayAgent(botc.DayAgent):
@@ -659,66 +462,38 @@ class LLMDayAgent(botc.DayAgent):
         self.temperature = temperature
 
     async def _json(self, alias: str, system: str, user: str, schema: Dict[str, Any],
-                    *, max_tokens: int, game: "botc.BotcGame" = None, seat: int = None) -> Dict[str, Any]:
-        # No fallback: propagate a real model failure so it crashes visibly instead
-        # of a heuristic silently taking the turn.  When game/seat are given, the belief
-        # grimoire is folded into the schema and stored back on the seat (model-authored,
-        # same call as the action — no extra round-trip).
-        full = _with_beliefs(schema) if (game is not None and seat is not None) else schema
-        data = await avalon.call_model_json(
-            alias, system, user, json_schema=full, max_tokens=max_tokens, temperature=self.temperature
+                    *, max_tokens: int) -> Dict[str, Any]:
+        # No fallback: a real model failure crashes visibly rather than a heuristic taking the turn.
+        return await avalon.call_model_json(
+            alias, system, user, json_schema=schema, max_tokens=max_tokens, temperature=self.temperature
         )
-        if game is not None and seat is not None:
-            _store_beliefs(game, seat, data)
-        return data
 
-    async def reflect(self, game: "botc.BotcGame", player_id: int, *, note: str = "",
-                      context: str = "") -> Dict[str, Any]:
-        """A memory-only update: no action, just re-read everything this seat knows
-        (public log, its private night info, its private talks, the live nomination)
-        and revise the grimoire + plan.  Triggered at lifecycle moments — new info,
-        after a private talk, end of discussion, before a vote — not on every action.
-        ``context`` carries anything out-of-band the game state can't (e.g. what the
-        Storyteller just told this seat privately), so the reflect can fold it in."""
-        alias = game.player(player_id).model_alias
+    def chat_prompt(self, game: "botc.BotcGame", player_id: int, message: str):
+        """(alias, system, user) for the seat's private out-of-band chat with the Storyteller."""
         p = game.player(player_id)
-        ctx = _day_context(game, player_id)
-        system = (
-            f"{RULES}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
-            f"{botc.CHARACTERS[p.believed_character].name} "
-            f"({ctx['you']['team']}, {ctx['you']['alignment']}).\n"
-            f"Game state (JSON):\n{json.dumps(ctx, ensure_ascii=False)}\n\n"
-            f"{_beliefs_blurb(game, player_id)}"
-        )
-        trig = f" — you just {note}" if note else ""
         user = (
-            f"Memory update{trig}. "
-            + (f"{context}\n\n" if context else "")
-            + f"Re-read the full state above (the public log, your private night info, your private "
-            f"talks, and any live nomination) and revise your private grimoire and plan to reflect "
-            f"everything you now know. Return only your updated beliefs."
+            "The human Storyteller is messaging you privately, out of band from the public game. You "
+            "know you are an AI playing this game; don't pretend otherwise. Stay consistent with "
+            "what your seat legitimately knows and don't invent information you couldn't have. The "
+            "Storyteller can already see the whole Grimoire, so keep replies short and don't spell out "
+            "who your allies are or narrate your long-term plan; answer what's actually asked. When "
+            "the Storyteller gives you information (your character, a night result, private "
+            "knowledge), react with exactly ONE short, in-character sentence: a real reaction or "
+            "what it changes for you. Never a bare 'Understood.', never a speech.\n\n"
+            f"Storyteller: {message}\n\nReply with just your message: no quotes, no JSON."
         )
-        data = await avalon.call_model_json(
-            alias, system, user, json_schema=_BELIEF_SCHEMA,
-            max_tokens=_belief_budget(game), temperature=self.temperature
-        )
-        _set_beliefs(game, player_id, data)
-        return game.player(player_id).beliefs
+        return p.model_alias, _seat_system(game, player_id), _seat_turn(game, player_id, user)
 
-    def speak_prompt(self, game: "botc.BotcGame", player_id: int, progress: Any = None):
+    def speak_prompt(self, game: "botc.BotcGame", player_id: int, progress: Any = None,
+                     ask: str = ""):
         """(alias, system, user) for a PLAIN-TEXT public statement — used by the streaming
         path.  Same context as the JSON `speak` branch, but asks for the statement directly.
         ``progress`` = (turn, cap) of the moderated discussion: early turns react and theorise,
-        late turns move toward who to nominate, so the talk heads somewhere instead of circling."""
+        late turns move toward who to nominate, so the talk heads somewhere instead of circling.
+        ``ask`` replaces the instruction for a specific moment (final words, a nomination speech)."""
         p = game.player(player_id)
-        ctx = _day_context(game, player_id)
-        system = (
-            f"{RULES}{VOICE}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
-            f"{botc.CHARACTERS[p.believed_character].name} "
-            f"({ctx['you']['team']}, {ctx['you']['alignment']}).\n"
-            f"Game state (JSON):\n{json.dumps(ctx, ensure_ascii=False)}\n\n"
-            f"{_beliefs_readonly(game, player_id)}"
-        )
+        if ask:
+            return p.model_alias, _seat_system(game, player_id), _seat_turn(game, player_id, ask)
         if progress:
             turn, cap = progress
             stage = (f"(Public turn {turn} of about {cap}.) "
@@ -736,21 +511,13 @@ class LLMDayAgent(botc.DayAgent):
             "table: 1-2 short sentences; a fragment or a joke is fine. Reply with just what you say "
             "out loud — no quotes, no JSON, no stage directions."
         )
-        return p.model_alias, system, user
+        return p.model_alias, _seat_system(game, player_id), _seat_turn(game, player_id, user)
 
     def nominate_prompt(self, game: "botc.BotcGame", player_id: int):
         """(alias, system, user) for a PLAIN-TEXT nomination turn.  The seat speaks to the table;
         if it wants an execution it says 'I nominate <name>' and the Storyteller acts on it."""
         p = game.player(player_id)
-        ctx = _day_context(game, player_id)
         candidates = game.living_ids()   # includes yourself: self-nomination is legal and sometimes smart
-        system = (
-            f"{RULES}{VOICE}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
-            f"{botc.CHARACTERS[p.believed_character].name} "
-            f"({ctx['you']['team']}, {ctx['you']['alignment']}).\n"
-            f"Game state (JSON):\n{json.dumps(ctx, ensure_ascii=False)}\n\n"
-            f"{_beliefs_readonly(game, player_id)}"
-        )
         user = (
             "Nominations are open. Most days see several nominations even when nobody dies: "
             "nominating someone to hear them defend themselves is how the table gathers information, "
@@ -759,22 +526,12 @@ class LLMDayAgent(botc.DayAgent):
             f"Players you could nominate: {_menu(game, candidates)}. "
             "1-2 sentences, plain text — no JSON."
         )
-        return p.model_alias, system, user
+        return p.model_alias, _seat_system(game, player_id), _seat_turn(game, player_id, user)
 
     async def act(self, game: "botc.BotcGame", player_id: int, request: Dict[str, Any]) -> Dict[str, Any]:
         kind = request.get("kind")
         alias = game.player(player_id).model_alias
-        p = game.player(player_id)
-        ctx = _day_context(game, player_id)
-        authors = kind in _BELIEF_KINDS
-        belief_text = _beliefs_blurb(game, player_id) if authors else _beliefs_readonly(game, player_id)
-        system = (
-            f"{RULES}{VOICE}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}, playing the "
-            f"{botc.CHARACTERS[p.believed_character].name} "
-            f"({ctx['you']['team']}, {ctx['you']['alignment']}).\n"
-            f"Game state (JSON):\n{json.dumps(ctx, ensure_ascii=False)}\n\n"
-            f"{belief_text}"
-        )
+        system = _seat_system(game, player_id)
 
         if kind == "private_pick":
             others = [q.player_id for q in game.state.players if q.player_id != player_id]
@@ -787,7 +544,7 @@ class LLMDayAgent(botc.DayAgent):
                 f"Candidates (seat=name): {_menu(game, others)}. "
                 "Set \"target\" to a seat number, with a one-line \"reason\"."
             )
-            data = await self._json(alias, system, user, _PICK_SCHEMA, max_tokens=700)
+            data = await self._json(alias, system, _seat_turn(game, player_id, user), _PICK_SCHEMA, max_tokens=700)
             ti = _seat_in(data.get("target"))          # model answers 1-based; store 0-based
             return {"target": ti if ti in others else None, "reason": _clip(data.get("reason"), 200)}
 
@@ -810,7 +567,7 @@ class LLMDayAgent(botc.DayAgent):
             raw = ""
             for _ in range(4):
                 raw = (await avalon.stream_model_text(
-                    alias, system, user, request.get("on_delta") or (lambda _c: None),
+                    alias, system, _seat_turn(game, player_id, user), request.get("on_delta") or (lambda _c: None),
                     max_tokens=1800, temperature=self.temperature)).strip()
                 if raw:
                     break
@@ -827,7 +584,7 @@ class LLMDayAgent(botc.DayAgent):
                 "speaker, and push a read. 1-3 sentences."
             )
             user = f"Speak in {where}." + (f" Partners: {partners}." if partners else "") + f" {aim}"
-            data = await self._json(alias, system, user, _TEXT_SCHEMA, max_tokens=1200)
+            data = await self._json(alias, system, _seat_turn(game, player_id, user), _TEXT_SCHEMA, max_tokens=1200)
             return {"text": _clip(data.get("text"), 900)}  # empty text = deliberate silence, a real choice
 
         if kind == "whisper_request":
@@ -838,7 +595,7 @@ class LLMDayAgent(botc.DayAgent):
                 f"List up to {cap} seat number(s) you want to whisper with, or an empty list to stay "
                 f"in the square. Candidates: {_menu(game, others)}."
             )
-            data = await self._json(alias, system, user, _TARGETS_SCHEMA, max_tokens=700)
+            data = await self._json(alias, system, _seat_turn(game, player_id, user), _TARGETS_SCHEMA, max_tokens=700)
             picks: List[int] = []
             for t in data.get("targets", []):
                 if isinstance(t, (int, float)) and int(t) in others and int(t) not in picks:
@@ -853,7 +610,7 @@ class LLMDayAgent(botc.DayAgent):
                 f"Set \"target\" to a seat number to nominate, or -1 to pass, and give a short "
                 f"public \"statement\"."
             )
-            data = await self._json(alias, system, user, _NOMINATE_SCHEMA, max_tokens=900)
+            data = await self._json(alias, system, _seat_turn(game, player_id, user), _NOMINATE_SCHEMA, max_tokens=900)
             t = data.get("target")
             ti = int(t) if isinstance(t, (int, float)) else None
             statement = _clip(data.get("statement"), 400)
@@ -870,6 +627,7 @@ class LLMDayAgent(botc.DayAgent):
             nominee_name = game.player(nominee).name if isinstance(nominee, int) else "?"
             raised = request.get("yes_names") or []
             after = request.get("still_to_vote") or []
+            ctx = _seat_status(game, player_id)
             block = ctx["on_the_block"]
             need = max(ctx["execution_threshold"], (block["votes"] + 1) if block else 0)
             stakes = (f"{nominee_name} needs {need} hands to go on the block"
@@ -885,7 +643,7 @@ class LLMDayAgent(botc.DayAgent):
                 f"failed vote is normal. Set \"vote\" true to raise your hand, false to abstain, with "
                 f"a brief \"statement\"."
             )
-            data = await self._json(alias, system, user, _VOTE_SCHEMA, max_tokens=700)
+            data = await self._json(alias, system, _seat_turn(game, player_id, user), _VOTE_SCHEMA, max_tokens=700)
             return {"vote": bool(data["vote"]), "statement": _clip(data.get("statement"), 300)}
 
         if kind == "slayer":
@@ -895,7 +653,7 @@ class LLMDayAgent(botc.DayAgent):
                 f"the Demon; otherwise nothing happens but you reveal yourself. "
                 f"Set \"target\" to a seat number to shoot, or -1 to hold. Living: {_menu(game, living)}."
             )
-            data = await self._json(alias, system, user, _SLAYER_SCHEMA, max_tokens=700)
+            data = await self._json(alias, system, _seat_turn(game, player_id, user), _SLAYER_SCHEMA, max_tokens=700)
             t = data.get("target")
             ti = int(t) if isinstance(t, (int, float)) else None
             if ti in living:

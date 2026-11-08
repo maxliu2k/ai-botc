@@ -37,10 +37,11 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 USAGE: Dict[str, Dict[str, float]] = {}
 
 
-def record_usage(alias: str, prompt_tokens=0, completion_tokens=0, cost=None) -> None:
-    u = USAGE.setdefault(alias, {"calls": 0, "in": 0, "out": 0, "cost": 0.0, "costed_calls": 0})
+def record_usage(alias: str, prompt_tokens=0, completion_tokens=0, cost=None, cached_tokens=0) -> None:
+    u = USAGE.setdefault(alias, {"calls": 0, "in": 0, "cached": 0, "out": 0, "cost": 0.0, "costed_calls": 0})
     u["calls"] += 1
     u["in"] += int(prompt_tokens or 0)
+    u["cached"] += int(cached_tokens or 0)
     u["out"] += int(completion_tokens or 0)
     if cost is not None:
         u["cost"] += float(cost)
@@ -59,7 +60,9 @@ def _usage_from(obj, alias: str) -> None:
             cost = dumped.get("cost")
             if cost is None:
                 cost = (dumped.get("cost_details") or {}).get("upstream_inference_cost")
-        record_usage(alias, getattr(obj, "prompt_tokens", 0), getattr(obj, "completion_tokens", 0), cost)
+        details = getattr(obj, "prompt_tokens_details", None)
+        record_usage(alias, getattr(obj, "prompt_tokens", 0), getattr(obj, "completion_tokens", 0), cost,
+                     getattr(details, "cached_tokens", 0) if details else 0)
     except Exception:   # accounting must never break a turn
         LOGGER.debug("usage capture failed alias=%s", alias, exc_info=True)
 
@@ -1106,8 +1109,8 @@ async def call_model_json(
             )
         raw = await _call_model_text_once(
             alias,
-            system_prompt + strict_suffix,
-            attempt_user + repair_feedback,
+            system_prompt,
+            attempt_user + strict_suffix + repair_feedback,
             cached_prefix_text=cached_prefix_text,
             max_tokens=effective_max_tokens,
             temperature=effective_temperature,

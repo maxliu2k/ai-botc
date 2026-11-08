@@ -910,6 +910,39 @@ def test_public_summary_hides_roles_until_game_over() -> None:
     assert all("player_id" in p and "seat_index" in p for p in live["players"])
 
 
+def test_feed_is_private_and_append_only() -> None:
+    game = BotcGame(SEATS_10)
+    game.append_public(0, "Hello table", "speak")
+    before = game.seat_log(1)
+    game.feed("Storyteller, privately to you: you are the Chef", to=[1])
+    game.feed("Private talk between two others", to=[2, 3])
+    game.append_public(-1, "Nominations are open.", "st")
+    log = game.seat_log(1)
+    assert log.startswith(before), "a seat's log may only grow at its end, or the cache breaks"
+    assert "you are the Chef" in log and "Private talk" not in log
+    assert "you are the Chef" not in game.seat_log(0)
+    assert BotcGame.from_snapshot(game.to_snapshot()).seat_log(1) == log
+
+
+def test_votes_go_clockwise_with_a_running_tally() -> None:
+    from app import botc
+
+    game = BotcGame(SEATS_10)
+    seen = []
+
+    class Voter(botc.DayAgent):
+        async def act(self, g, seat, request):
+            seen.append((seat, list(request["yes_names"]), len(request["still_to_vote"])))
+            return {"vote": seat % 2 == 0}
+
+    votes = asyncio.run(botc._collect_votes(game, Voter(), 3))
+    order = game.voting_order(3)
+    assert [s for s, _, _ in seen] == order and order[0] == 4 and order[-1] == 3
+    assert seen[0][1] == [] and seen[0][2] == len(order) - 1
+    assert seen[2][1] == [game.player(4).name], "each voter sees the hands already up"
+    assert sum(votes.values()) == sum(1 for s in order if s % 2 == 0)
+
+
 if __name__ == "__main__":
     test_default_distribution_10()
     test_every_player_count_setup_is_legal()

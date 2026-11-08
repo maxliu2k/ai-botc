@@ -224,6 +224,7 @@ async def st_costs() -> JSONResponse:
         name = alias_to_name.get(alias, alias)
         r = row(name)
         r["calls"] += int(u.get("calls", 0)); r["in"] += int(u.get("in", 0))
+        r["cached"] = r.get("cached", 0) + int(u.get("cached", 0))
         r["out"] += int(u.get("out", 0)); r["textUSD"] += float(u.get("cost", 0.0))
         # A call OpenRouter didn't price (non-OpenRouter route, or a failure) would silently
         # understate the total, so surface how many were actually costed.
@@ -292,7 +293,6 @@ STATE: Dict[str, Any] = {
     "task": None,
     "game": None,          # the editable game in interactive Storyteller mode
     "chats": {},           # seat -> [{"role": "st"|"llm", "text": ...}] private ST↔LLM chat
-    "chat_pending": {},    # seat -> [(st_msg, llm_reply)] told but not yet folded into its read
     "disc": None,          # open client-driven public discussion: turn-selection state
     "ai_busy": False,      # a long-running AI phase (private talks / public discussion) is in flight
     "ai_cancel": False,    # the ST asked to stop the running phase
@@ -605,7 +605,7 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
         "grimoire": game.grimoire_view(),
         "players": [{"seat": p.player_id, "name": p.name, "alive": p.alive,
                      "is_ghost": p.is_ghost, "ghost_vote": p.ghost_vote_available,
-                     "alignment": p.alignment, "beliefs": p.beliefs}
+                     "alignment": p.alignment}
                     for p in st.players],
         "phase": st.current_phase, "day": st.day_number, "night": st.night_number,
         "in_play": game.characters_in_play(),
@@ -616,51 +616,6 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
 
 def _emit_st(game: "botc.BotcGame") -> None:
     emit("st_state", **_st_snapshot(game))
-
-
-def _emit_beliefs(game: "botc.BotcGame", seats: List[int]) -> None:
-    """Broadcast the fresh belief grimoire(s) for the seat(s) that just acted, so
-    the ST's open panel updates live without a full st_state round-trip."""
-    for s in seats:
-        emit("beliefs", seat=s, beliefs=game.player(s).beliefs)
-
-
-async def _reflect_seats(game: "botc.BotcGame", seats: List[int], *, note: str = "",
-                         context: str = "", force: bool = False) -> None:
-    """Run a memory-only update (reflect) for each seat, concurrently, and push the
-    revised grimoires to the ST's panel.  This is how a seat's memory updates at the
-    lifecycle moments that aren't actions: new info, after a private talk, at the end
-    of discussion, and just before a vote.  ``context`` injects out-of-band info the
-    game state can't carry (e.g. an ST private tip).  Failures are surfaced, not masked.
-
-    SELECTIVE: a seat is skipped when nothing worth re-writing its grimoire has arrived
-    since it last did (see ``reflect_due``) — so we don't re-author a dozen grimoires for
-    a single new nomination line.  ``force`` / an out-of-band ``context`` overrides this."""
-    always = force or bool(context)
-    if os.environ.get('BOTC_SKIP_REFLECT', '').strip() not in ('', '0', 'false', 'False'):
-        # Local-model escape hatch. The grimoire is the single most expensive call in
-        # the game; skipping it costs cross-day memory (seats reason from the live day
-        # log only) and buys back roughly half the wall-clock.
-        emit('reflect_skip', count=len(seats),
-             names=[game.player(s).name for s in seats])
-        return
-    due = [s for s in seats if always or botc_agents.reflect_due(game, s)]
-    skipped = [s for s in seats if s not in due]
-    if skipped:
-        emit("reflect_skip", count=len(skipped),
-             names=[game.player(s).name for s in skipped])
-
-    async def one(s: int) -> None:
-        try:
-            b = await _ai_call(s, _AI_DAY.reflect(game, s, note=note, context=context), _REFLECT_CALL_TIMEOUT,
-                               what="memory")
-            emit("beliefs", seat=s, beliefs=b)
-        except Exception as exc:   # incl. timeout — skip this seat's memory update, don't hang
-            LOGGER.exception("reflect failed seat=%s", s)
-            emit("ai_error", where="reflect", seat=s, message=f"{type(exc).__name__}: {exc}")
-
-    await _light_all(due, "memory")
-    await asyncio.gather(*[one(s) for s in due])
 
 
 @app.post("/st/new")
@@ -688,7 +643,6 @@ async def st_new(req: Request) -> JSONResponse:
     STATE["game"] = game
     STATE["events"] = []
     STATE["chats"] = {}          # a fresh deal starts fresh private conversations
-    STATE["chat_pending"] = {}   # ...and no unfolded conversation carried over
     STATE["disc"] = None         # ...and no discussion carried over
     avalon.usage_reset(); _TTS_USAGE.clear()   # each game bills its own spend
     STATE["dawn_pending"] = set()  # no carried-over night deaths from a prior game
@@ -742,13 +696,8 @@ async def st_op(req: Request) -> JSONResponse:
                                   ("execution" if game.state.on_the_block == s else "day"))
             else:
                 game.st_unlog_death(s)
-            # Killed at night → that seat updates its memory (processes its death, and any
-            # death-triggered info like the Ravenkeeper's).  Background so the op stays snappy.
             if was_alive and not game.player(s).alive and "NIGHT" in game.state.current_phase:
                 STATE["dawn_pending"].add(s)   # queue their dawn final words for when the day opens
-                asyncio.create_task(_reflect_seats(
-                    game, [s], note="were killed in the night",
-                    context="You were just killed in the night; you are now a ghost.", force=True))
             elif not was_alive and game.player(s).alive:
                 STATE["dawn_pending"].discard(s)   # revived before dawn — no final words
         elif op == "toggle_ghost":
@@ -774,11 +723,6 @@ async def st_op(req: Request) -> JSONResponse:
             game.st_set_red_herring(body.get("seat"))
         elif op == "toggle_phase":
             stt = game.state
-            # Safety net: a seat's ST conversation normally folds in when the panel is
-            # closed, but the phase must never advance with told-but-unfolded info — the
-            # seat would act without knowing what it was just told.
-            for s in list(STATE.get("chat_pending", {})):
-                _flush_chat_reflect(s)
             if "NIGHT" in stt.current_phase:
                 game.st_set_phase(botc.PHASE_DAY_DISCUSSION, day=stt.day_number + 1)
                 game.reset_for_new_day()   # fresh nominators/nominees/block for the AI to reason over
@@ -786,19 +730,18 @@ async def st_op(req: Request) -> JSONResponse:
                 # any talks or discussion.  Auto-launched like the day→night consolidation below.
                 dawn_seats = sorted(s for s in STATE["dawn_pending"] if not game.player(s).alive)
                 STATE["dawn_pending"] = set()
+                game.feed("Dawn: " + (" and ".join(game.player(s).name for s in dawn_seats) + " died in the night."
+                                      if dawn_seats else "nobody died in the night."))
                 if dawn_seats and not STATE.get("ai_busy") and STATE.get("game") is not None:
                     STATE["ai_busy"] = True
                     STATE["ai_cancel"] = False
                     STATE["ai_task"] = asyncio.create_task(_run_dawn_words(game, dawn_seats))
             else:
-                day_ending = stt.day_number
+                executed = [d["name"] for d in stt.deaths_history
+                            if d.get("cause") == "execution" and d.get("day_number") == stt.day_number]
+                game.feed(f"End of Day {stt.day_number}: "
+                          + (" and ".join(executed) + " was executed." if executed else "nobody was executed."))
                 game.st_set_phase(botc.PHASE_NIGHT, night=stt.night_number + 1)
-                # Day → night: consolidate the whole day (public discussion + nominations) into
-                # each seat's memory, once, in the background so the toggle stays instant.
-                if not STATE.get("ai_busy") and game.living_ids():
-                    STATE["ai_busy"] = True
-                    STATE["ai_cancel"] = False
-                    STATE["ai_task"] = asyncio.create_task(_run_day_consolidation(game, day_ending))
         elif op == "record_nomination":
             game.st_record_nomination(int(body["nominator"]), int(body["nominee"]),
                                       list(body.get("voters") or []), bool(body.get("on_block")))
@@ -834,52 +777,11 @@ async def st_chat(req: Request) -> JSONResponse:
     message = str(body.get("message", "")).strip()
     if not model or not message:
         return JSONResponse({"error": "seat model and message are required"}, status_code=400)
-    alias = ROSTER_ALIAS.get(model, model)  # unmapped -> pass through (will error loudly if unroutable)
-
-    # Character + table context if a grimoire is dealt.
-    ctx = ""
-    table = ""
     game = STATE.get("game")
-    if game is not None and 0 <= seat < len(game.state.players):
-        p = game.player(seat)
-        ch = botc.CHARACTERS.get(p.believed_character)
-        if ch is not None:
-            if p.alive:
-                status = "you are still alive"
-            else:
-                gv = "still hold your one ghost vote" if p.ghost_vote_available else "have already spent your ghost vote"
-                status = (f"you are DEAD — a ghost. You still talk and take part in private talks, but "
-                          f"you can't nominate, and you {gv}")
-            ctx = (f" You are seated at seat {seat + 1}, and you believe you are the "
-                   f"{ch.name} ({p.team}, {p.alignment}); {status}. Your ability: {ch.ability} "
-                   f"{botc_agents.phase_line(game)}")
-        roster = ", ".join(
-            f"Seat {q.player_id + 1} = {q.name}" + (" (you)" if q.player_id == seat else "")
-            for q in game.state.players
-        )
-        table = f" The players at the table this game are: {roster}."
-
+    if game is None or not (0 <= seat < len(game.state.players)):
+        return JSONResponse({"error": "no editable game — call /st/new first"}, status_code=400)
     hist = STATE.setdefault("chats", {}).setdefault(seat, [])
-    system = (
-        f"You are {model} (short alias '{alias}'), a large language model competing as one player in a "
-        f"live game of Blood on the Clocktower: Trouble Brewing — a hidden-role social-deduction game. "
-        f"You are an AI; every other seat is also an AI model, and a human Storyteller referees the game "
-        f"and is messaging you now — privately and out of band from the public game.{ctx}{table} "
-        f"You know full well that you are an AI ({model}) playing this game; do not pretend otherwise. "
-        f"Speak as yourself: strategic, natural, and concise, staying consistent with what your seat "
-        f"legitimately knows. Do not invent information you couldn't have. The Storyteller can already "
-        f"see the entire Grimoire — every role, alignment, and your team — so keep replies short and "
-        f"don't bother spelling out who your allies are or narrating your whole long-term plan; answer "
-        f"what's actually asked. When the Storyteller gives you information — your character, a night "
-        f"result, private knowledge — react with exactly ONE short, in-character sentence: a real "
-        f"reaction or what it changes for you. Never a bare 'Understood.', never a speech."
-        f"{botc_agents.PRONOUN_NOTE}"
-    )
-    convo = "".join(
-        (f"Storyteller: {h['text']}\n" if h["role"] == "st" else f"{model}: {h['text']}\n")
-        for h in hist
-    )
-    user = convo + f"Storyteller: {message}\n\nReply with just your message — no quotes, no JSON."
+    alias, system, user = _AI_DAY.chat_prompt(game, seat, message)
     try:
         reply = await _stream_text(seat, "chat", alias, system, user,
                                    max_tokens=1800, temperature=0.7, persist=False)
@@ -888,46 +790,10 @@ async def st_chat(req: Request) -> JSONResponse:
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
     hist.append({"role": "st", "text": message})
     hist.append({"role": "llm", "text": reply})
-    # DON'T reflect per message.  Giving a seat its night info usually takes several
-    # messages ("you are the Empath" / "your reading is 1"), and reflecting on each one
-    # burns a memory-rewrite per line and makes the seat revise its read off half the
-    # information.  Instead the exchanges are buffered and folded in ONCE, when the
-    # Storyteller closes the panel (/st/chat/close) — see _flush_chat_reflect.
-    STATE.setdefault("chat_pending", {}).setdefault(seat, []).append((message, reply))
+    game.feed(f"Storyteller, privately to you: {message}", to=[seat])
+    if reply:
+        game.feed(f"You, privately to the Storyteller: {reply}", to=[seat])
     return JSONResponse({"reply": reply, "alias": alias})
-
-
-def _flush_chat_reflect(seat: int) -> bool:
-    """Fold everything the Storyteller told this seat since the panel opened into its
-    memory, as ONE reflect.  The ST chat is out-of-band, so the whole exchange is passed
-    as context — the reflect can't see it in the game state.  No-op if nothing pending."""
-    pend = STATE.get("chat_pending", {}).pop(seat, None)
-    if not pend:
-        return False
-    game = STATE.get("game")
-    if game is None or not (0 <= seat < len(game.state.players)):
-        return False
-    convo = "\n".join(f'Storyteller: "{m}"\nYou replied: "{r}"' for m, r in pend)
-    ctx_note = (f"The Storyteller spoke with you privately just now:\n{convo}\n\n"
-                f"Fold everything you learned or decided in that conversation into your memory.")
-    asyncio.create_task(_reflect_seats(
-        game, [seat], note="spoke privately with the Storyteller", context=ctx_note, force=True))
-    return True
-
-
-@app.post("/st/chat/close")
-async def st_chat_close(req: Request) -> JSONResponse:
-    """The ST closed a seat's private panel — now fold that whole conversation into the
-    seat's read, in one pass."""
-    try:
-        body = await req.json()
-    except Exception:
-        body = {}
-    try:
-        seat = int(body.get("seat", -1))
-    except Exception:
-        return JSONResponse({"error": "seat required"}, status_code=400)
-    return JSONResponse({"ok": True, "reflected": _flush_chat_reflect(seat)})
 
 
 # --------------------------------------------------------------------------
@@ -957,12 +823,12 @@ async def st_ai_speak(req: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
     alias, system, user = _AI_DAY.speak_prompt(game, seat)
     # Optional ``context`` replaces the generic "speak in the town square" ask with a specific
-    # moment — the nomination accusation and the nominee's defense use this. The system prompt
-    # (full game state + beliefs + voice) is untouched; only the immediate instruction changes.
+    # moment: the nomination accusation and the nominee's defense use this.
     context = str(body.get("context") or "").strip()
     if context:
-        user = (f"{context} Speak in your own voice to the whole town — this is said aloud at the "
-                f"table. 1-3 sentences, plain text — no quotes, no JSON.")
+        alias, system, user = _AI_DAY.speak_prompt(game, seat, ask=(
+            f"{context} Speak in your own voice to the whole town — this is said aloud at the "
+            f"table. 1-3 sentences, plain text — no quotes, no JSON."))
     try:
         text = await _stream_text(seat, "speak", alias, system, user, max_tokens=1800, temperature=0.6)
     except Exception as exc:  # no fallback — surface the real model failure
@@ -1017,9 +883,6 @@ async def st_ai_vote(req: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     try:
-        # No memory update here — voting isn't discussion.  Voters already carry the
-        # day's consolidated memory plus the full live day log (which includes this
-        # nomination), so they vote on current information without re-writing grimoires.
         # Waiting on a vote IS thinking: light the seat currently being polled so the board
         # shows who's on the clock instead of sitting apparently idle through the whole count.
         raw = await botc._collect_votes(
@@ -1059,12 +922,8 @@ async def st_ai_night(req: Request) -> JSONResponse:
     except Exception as exc:
         LOGGER.exception("AI night action failed (seat=%s action=%s)", seat, action)
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
-    # Woken at night → the seat updates its memory, with what it just told the ST as context.
     if text:
-        asyncio.create_task(_reflect_seats(
-            game, [seat], note="was woken to use your ability at night",
-            context=f"You were woken this night and told the Storyteller: \"{text}\". Fold it into your memory.",
-            force=True))
+        game.feed(f"Night {game.state.night_number}, you told the Storyteller: {text}", to=[seat])
     return JSONResponse({"ok": True, "seat": seat, "action": action, "text": text})
 
 
@@ -1127,13 +986,13 @@ async def st_ai_postgame(req: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "seat": seat, "text": text})
 
 
-@app.get("/st/beliefs")
-async def st_beliefs(seat: int) -> JSONResponse:
-    """A seat's current belief grimoire (its own read of the table), for the panel."""
+@app.get("/st/seat_log")
+async def st_seat_log(seat: int) -> JSONResponse:
+    """Everything this seat has seen and said, exactly as the model reads it each turn."""
     game = STATE.get("game")
     if game is None or not (0 <= seat < len(game.state.players)):
-        return JSONResponse({"beliefs": None})
-    return JSONResponse({"seat": seat, "beliefs": game.player(seat).beliefs})
+        return JSONResponse({"log": ""})
+    return JSONResponse({"seat": seat, "log": game.seat_log(seat)})
 
 
 # --------------------------------------------------------------------------
@@ -1144,8 +1003,7 @@ async def st_beliefs(seat: int) -> JSONResponse:
 # one-way = 1) so the most-wanted conversations happen and leftovers sit out the
 # turn.  Each pair then converses 1:1 until either side disengages.  That whole
 # pass is one "turn"; a day runs several (more early, when evil must line up its
-# bluffs).  Transcripts land in whisper_log, so they feed each seat's later
-# reasoning and belief updates.  Public discussion is director-led: a neutral moderator
+# bluffs).  Transcripts land in each participant's log.  Public discussion is director-led: a neutral moderator
 # model picks who speaks next each turn and ends it when the conversation is spent.
 #
 # Pairs converse concurrently (they're independent — "simultaneously"); within a
@@ -1156,9 +1014,8 @@ MAX_TALK_MSGS = 6          # hard cap per private conversation (seats usually di
 # A single model call in a phase must return within this, or it's abandoned — the
 # OpenRouter client has no timeout of its own, so one stalled provider call would
 # otherwise freeze the whole phase forever.  Fast turns (picks/talks) get a tight
-# ceiling; reflects can be legitimately slow (reasoning models + JSON retries).
+# ceiling.
 _TALK_CALL_TIMEOUT = float(os.environ.get('BOTC_TALK_TIMEOUT', '90'))
-_REFLECT_CALL_TIMEOUT = float(os.environ.get('BOTC_REFLECT_TIMEOUT', '240'))
 
 
 
@@ -1292,14 +1149,16 @@ async def _run_conversation(game: "botc.BotcGame", opener: int, other: int, day:
              partner_name=game.player(partner).name, text=text, disengage=disengage)
         if disengage:
             break
-    # Record the whole exchange privately so both seats see it in their live context
-    # for the rest of the day.  Memory isn't rewritten now — it consolidates once, at
-    # the end of the day's discussion (a private talk is part of that discussion).
     game.state.whisper_log.append({
         "participants": [opener, other], "day": day, "turn": turn, "kind": "private_talk",
         "messages": [{"speaker_id": s, "speaker_name": game.player(s).name, "text": t}
                      for s, t in transcript],
     })
+    if transcript:
+        names = f"{game.player(opener).name} and {game.player(other).name}"
+        game.feed("\n".join([f"Private talk between {names}:"]
+                            + [f"{game.player(s).name}: {t}" for s, t in transcript]
+                            + ["(end of private talk)"]), to=[opener, other])
 
 
 async def _run_private_turn(game: "botc.BotcGame", day: int, turn: int) -> None:
@@ -1325,36 +1184,11 @@ async def _run_private_phase(game: "botc.BotcGame", turns: int, start_turn: int 
             if _cancelled():
                 break
             await _run_private_turn(game, day, turn)
-        # Private talks are their own phase: only the seats that actually huddled this
-        # phase consolidate what they learned (seats that sat out have nothing new).
-        if not _cancelled():
-            participants = sorted({s for w in game.state.whisper_log if w.get("day") == day
-                                   for s in w.get("participants", [])})
-            if participants:
-                emit("phase_note", text="Consolidating memory after private talks…")
-                await _reflect_seats(game, participants, note="finished the private-talks phase")
     except Exception as exc:  # defensive — never leave the board locked
         LOGGER.exception("private talks phase crashed")
         emit("error", message=f"private talks: {exc}")
     finally:
         emit("phase_done", phase="private_talks", day=day, cancelled=_cancelled())
-        STATE["ai_busy"] = False
-
-
-async def _run_day_consolidation(game: "botc.BotcGame", day: int) -> None:
-    """The day is over (public discussion + nominations are one phase): every living seat
-    consolidates the whole day's public activity into memory, once, before night.  Selective
-    skips anyone with nothing new (e.g. a day with no public discussion after private talks)."""
-    emit("phase_start", phase="day_memory", day=day)
-    try:
-        emit("phase_note", text="Consolidating memory at the end of the day…")
-        await _reflect_seats(game, [p.player_id for p in game.state.players],   # the dead too
-                             note="reached the end of the day — its public discussion and nominations")
-    except Exception as exc:
-        LOGGER.exception("day consolidation crashed")
-        emit("error", message=f"day memory: {exc}")
-    finally:
-        emit("phase_done", phase="day_memory", day=day, cancelled=_cancelled())
         STATE["ai_busy"] = False
 
 
@@ -1491,16 +1325,14 @@ async def _run_dawn_words(game: "botc.BotcGame", seats: List[int]) -> None:
             if not (0 <= seat < len(game.state.players)):
                 continue
             try:
-                alias, system, _ = _AI_DAY.speak_prompt(game, seat)
-                user = (
+                alias, system, user = _AI_DAY.speak_prompt(game, seat, ask=(
                     "You were killed in the night and found dead at dawn. The town has gathered "
                     "and you have the floor for your final words. As a ghost you can no longer be "
                     "executed, but your voice still counts: accuse who you think killed you, reveal "
                     "your role and information, defend an ally, or sow doubt — whatever best serves "
                     "your side now. Talk like yourself at a real table — to people you have been "
                     "playing with all game — not like an assistant writing a summary. "
-                    "1-3 sentences, plain text — no quotes, no JSON."
-                )
+                    "1-3 sentences, plain text — no quotes, no JSON."))
                 text = await _stream_text(seat, "speak", alias, system, user,
                                           max_tokens=1800, temperature=0.7)
             except Exception as exc:   # one broken seat must not abort the dawn
@@ -1711,8 +1543,6 @@ async def st_ai_discussion_end() -> JSONResponse:
     _drop_prefetch(STATE.get("disc"))
     STATE["disc"] = None
     if open_:
-        # No consolidation here: public discussion and nominations are one phase, so the
-        # memory update for both happens once, at day's end (the day→night transition).
         emit("phase_done", phase="discussion", cancelled=False)
     return JSONResponse({"ok": True, "closed": open_})
 
@@ -1746,7 +1576,6 @@ async def st_abort() -> JSONResponse:
     STATE["ai_busy"] = False
     STATE["game"] = None
     STATE["chats"] = {}
-    STATE["chat_pending"] = {}
     STATE["disc"] = None
     STATE["events"] = []
     STATE["summary"] = None
@@ -2023,7 +1852,6 @@ _INDEX_HTML = r"""<!doctype html>
   .seat.waiting[data-what="pick"]{ --wc:55,235,235; }        /* choosing a talk partner (cyan, 180) */
   .seat.waiting[data-what="talk"]{ --wc:62,234,62; }         /* in a private talk (green, 120) */
   .seat.waiting[data-what="vote"]{ --wc:255,219,41; }        /* deciding a vote (gold, 50) */
-  .seat.waiting[data-what="memory"]{ --wc:235,238,245; }     /* updating memory (white) */
   @keyframes seatwait{
     0%,100%{ transform:translate(-50%,-50%) scale(.88); opacity:.55; }
     50%    { transform:translate(-50%,-50%) scale(1.08); opacity:1; } }
@@ -2532,22 +2360,13 @@ _INDEX_HTML = r"""<!doctype html>
   .talkturn-line{ cursor:pointer; display:inline-block; color:var(--gold-dim); font:600 11.5px var(--sans);
     border:1px solid var(--edge); border-radius:7px; padding:3px 11px; transition:background .12s, border-color .12s, color .12s; }
   .talkturn-line:hover{ border-color:var(--gold-dim); background:#331521; color:var(--gold); }
-  /* Each seat's private belief grimoire — its own read of the table, shown as a collapsible drawer. */
-  #chatBeliefs{ border-top:1px solid var(--edge); display:flex; flex-direction:column; max-height:46vh; }
-  .belief-head{ width:100%; text-align:left; background:#1c0a10; color:var(--gold-dim); border:none;
+  /* The seat's running log, a collapsible drawer in its panel. */
+  #chatSeatLog{ border-top:1px solid var(--edge); display:flex; flex-direction:column; max-height:46vh; }
+  .seatlog-head{ width:100%; text-align:left; background:#1c0a10; color:var(--gold-dim); border:none;
     padding:8px 12px; font:600 12px var(--sans); cursor:pointer; }
-  .belief-head:hover{ color:var(--gold); }
-  .belief-body{ overflow-y:auto; padding:8px 11px 12px; display:flex; flex-direction:column; gap:7px; }
-  .bel-sum{ color:var(--ink); font:italic 12px/1.45 var(--serif); }
-  .bel-susp{ color:var(--faint); font-size:11px; } .bel-susp b{ color:var(--blood-lt); }
-  .bel-row{ border-left:2px solid #3a1a1a; padding:2px 0 2px 8px; }
-  .bel-top{ display:flex; align-items:center; gap:5px; font-size:12px; flex-wrap:wrap; }
-  .bel-dot{ width:8px; height:8px; border-radius:50%; flex:0 0 auto; box-shadow:0 0 0 1px rgba(0,0,0,.4); }
-  .bel-cand{ color:var(--ink-dim); } .bel-claim{ color:var(--faint); font-style:italic; }
-  .bel-trust{ color:var(--faint); font-size:10px; margin-left:auto; }
-  .bl-yes{ color:#e2761d; font-weight:700; font-size:10px; text-transform:uppercase; } .bl-uns{ color:var(--faint); font-size:11px; }
-  .bel-notes{ color:var(--faint); font-size:10.5px; margin-top:2px; line-height:1.4; }
-  .bel-empty{ color:var(--faint); font-style:italic; font-size:12px; padding:2px 0; }
+  .seatlog-head:hover{ color:var(--gold); }
+  .seatlog-body{ overflow-y:auto; padding:8px 11px 12px; display:flex; flex-direction:column; gap:7px; }
+  .seat-log{ white-space:pre-wrap; color:var(--ink-dim); font-size:11.5px; line-height:1.45; }
   /* ---- Header lifecycle controls: Start / End / New game, and the Talks viewer ---- */
   #hdrctl{ display:flex; gap:8px; margin-left:auto; align-items:center; }
   header .status{ margin-left:12px; }   /* was auto — now the control cluster owns the right side */
@@ -2582,11 +2401,6 @@ _INDEX_HTML = r"""<!doctype html>
   .tv-dis{ color:var(--faint); font-style:italic; font-size:10.5px; }
   .tv-empty{ color:var(--faint); font-style:italic; }
   /* The seat's own private PLAN — its agenda + intended moves, set apart from the read. */
-  .bel-plan{ border:1px solid #4a3a1a; background:rgba(90,70,30,.14); border-radius:8px; padding:7px 9px; }
-  .bel-plan .pl-h{ color:var(--gold); font:600 11px var(--sans); text-transform:uppercase; letter-spacing:.4px; margin-bottom:3px; }
-  .bel-plan .pl-strat{ color:var(--ink); font:12px/1.4 var(--serif); }
-  .bel-plan ol{ margin:5px 0 0; padding-left:18px; color:var(--ink-dim); font-size:11.5px; line-height:1.4; }
-  .bel-plan ol li{ margin:1px 0; }
   /* Day-flow control bar (private talks / public discussion / stop) — a pill fixed at bottom-centre. */
   #dayflow{ position:fixed; bottom:16px; left:50%; translate:-50% 0; z-index:38; display:none; gap:8px;
     align-items:center; padding:7px 9px; border-radius:12px; background:linear-gradient(#2a0e12,#190609);
@@ -2694,7 +2508,7 @@ _INDEX_HTML = r"""<!doctype html>
 <div id="thinkbar"></div>
 <div id="overlay"></div>
 <div id="dayflow"></div>
-<div id="chat"><div id="chatHead"></div><div id="chatBody"></div><div id="chatBeliefs"></div><div id="chatInput"><textarea id="chatText" rows="2" placeholder="Message this player privately…"></textarea><button class="btn" id="chatSend">Send</button></div></div>
+<div id="chat"><div id="chatHead"></div><div id="chatBody"></div><div id="chatSeatLog"></div><div id="chatInput"><textarea id="chatText" rows="2" placeholder="Message this player privately…"></textarea><button class="btn" id="chatSend">Send</button></div></div>
 <!-- Three.js is no longer loaded on the main thread — the 3D backdrop runs entirely in
      /assets/city3d.worker.js, which importScripts() three.min.js off the main thread. -->
 <script>
@@ -2926,9 +2740,9 @@ function isEnded(){ return postgame || !!gameWinner; }
 let talkThreads={}, talkOrder=[];  // private model↔model conversations, keyed by thread id, for the viewer
 let talkTurnLines=new Set();        // "day:turn" keys already given a clickable line in the public log
 let startedThisSession=false, pendingResume=null;  // a fresh open shows setup; a prior game on the server is offered as "Resume", not auto-started
-const thinkingSeats=new Map();     // seat -> what its in-flight model call is doing (speak/pick/talk/vote/memory)
+const thinkingSeats=new Map();     // seat -> what its in-flight model call is doing (speak/pick/talk/vote)
 const THINK_LABEL={speak:'thinking what to say', pick:'choosing who to talk to', talk:'in a private talk',
-                   vote:'deciding their vote', memory:'updating their memory'};
+                   vote:'deciding their vote'};
 let pendingAnim={}, dealFlag=false, settleT=0, clearT=0;  // one-shot token animations keyed by seat; dealFlag = the deal spin is in flight; settleT = post-flip re-render; clearT = post-reveal auto-clear
 let bluffAnim={}, bluffSettleT=0;  // one-shot spin for a bluff token when it's (re)selected; bluffSettleT = its post-spin settle
 // Animation lengths, mirrored from the CSS. The settle re-renders below MUST outlast these or they
@@ -4239,61 +4053,33 @@ function askText(title, cb){
                                       else if(e.key==='Escape'){ closeOverlay(); } });
   inp.focus();
 }
-/* Player panel: clicking a seat opens the private ST↔LLM chat for that seat (plus its belief
-   drawer). Model↔model private talks live in the public log instead — one "Day X, Turn X" line
+/* Player panel: clicking a seat opens the private ST↔LLM chat for that seat (plus what
+   that seat has seen). Model↔model private talks live in the public log instead — one "Day X, Turn X" line
    per turn, which pops open that turn's conversations. */
 let chatSeat=null; const chatHistory={};
-const beliefsCache={}; let beliefsOpen=false;   // each seat's model-authored read of the table
+let seatLogOpen=false, seatLogText='';   // the seat's own running log, as the model reads it
 const chatEl=$('#chat'), chatHeadEl=$('#chatHead'), chatBodyEl=$('#chatBody'), chatTextEl=$('#chatText'),
-      chatBeliefsEl=$('#chatBeliefs');
+      chatSeatLogEl=$('#chatSeatLog');
 async function openChat(seat){
-  if(chatSeat!=null && chatSeat!==seat) flushChatReflect(chatSeat);   // switching seats closes the old conversation
   chatSeat=seat; const s=seats[seat]; if(!s) return;
   if(!chatHistory[seat]){ try{ const r=await fetch('/st/chat?seat='+seat); const d=await r.json(); chatHistory[seat]=(d.history||[]).map(m=>({role:m.role,text:m.text})); }catch(e){ chatHistory[seat]=[]; } }
-  if(beliefsCache[seat]===undefined){ try{ const r=await fetch('/st/beliefs?seat='+seat); const d=await r.json(); beliefsCache[seat]=d.beliefs||null; }catch(e){ beliefsCache[seat]=null; } }
+  await refreshSeatLog();
   renderChat(); chatEl.classList.add('on');
 }
-// The seat's belief grimoire, a collapsible drawer: self summary, prime suspects, and one row per
-// other seat (its read of their role/candidates, align, trust, suspected bluff, notes).
-function renderBeliefs(){
-  if(!chatBeliefsEl) return;
-  if(chatSeat==null){ chatBeliefsEl.innerHTML=''; return; }
-  const b=beliefsCache[chatSeat];
-  const head=`<button class="belief-head" id="beliefToggle">${beliefsOpen?'▾':'▸'} Read of the table${b?'':' — none yet'}</button>`;
-  if(!beliefsOpen){ chatBeliefsEl.innerHTML=head; wireBelief(); return; }
-  if(!b){ chatBeliefsEl.innerHTML=head+`<div class="belief-body"><div class="bel-empty">This seat hasn't formed a read yet — it writes one the first time it acts (Speak / Nominate / Vote / Night).</div></div>`; wireBelief(); return; }
-  const rows=(b.players||[]).slice().sort((x,y)=>x.seat-y.seat).map(pl=>{
-    const nm=aliasOf(seats[pl.seat]&&seats[pl.seat].name)||('Seat '+(pl.seat+1));
-    const dot=pl.alignment_read==='evil'?'#d43a2a':(pl.alignment_read==='good'?'#3f7fd6':'#8a7a5a');
-    const cand=(pl.candidates&&pl.candidates.length)?`<span class="bel-cand">${esc(pl.candidates.map(nameOf).join(' / '))}</span>`
-      :(pl.claimed_role?`<span class="bel-claim">claims ${esc(nameOf(pl.claimed_role))}</span>`:`<span class="bel-cand">—</span>`);
-    const bluff=pl.bluffing==='yes'?' <span class="bl-yes">bluff</span>':(pl.bluffing==='unsure'?' <span class="bl-uns">?</span>':'');
-    const trust=(typeof pl.trust==='number')?`<span class="bel-trust">trust ${Math.round(pl.trust*10)}/10</span>`:'';
-    return `<div class="bel-row"><div class="bel-top"><span class="bel-dot" style="background:${dot}"></span><b>${esc(nm)}</b> ${cand}${bluff}${trust}</div>`
-      +(pl.notes?`<div class="bel-notes">${esc(pl.notes)}</div>`:'')+`</div>`;
-  }).join('');
-  const susp=(b.prime_suspects||[]).map(s=>aliasOf(seats[s]&&seats[s].name)).filter(Boolean).join(', ');
-  const pl=b.plan;
-  const planHtml = (pl && (pl.strategy || (pl.next_moves&&pl.next_moves.length)))
-    ? `<div class="bel-plan"><div class="pl-h">Private plan</div>`
-      +(pl.strategy?`<div class="pl-strat">${esc(pl.strategy)}</div>`:'')
-      +((pl.next_moves&&pl.next_moves.length)?`<ol>${pl.next_moves.map(m=>`<li>${esc(m)}</li>`).join('')}</ol>`:'')
-      +`</div>` : '';
-  chatBeliefsEl.innerHTML=head+`<div class="belief-body">`
-    +planHtml
-    +(b.self_summary?`<div class="bel-sum">${esc(b.self_summary)}</div>`:'')
-    +(susp?`<div class="bel-susp">Prime suspects: <b>${esc(susp)}</b></div>`:'')
-    +rows+`</div>`;
-  wireBelief();
+// A collapsible drawer showing everything this seat has seen and said.
+async function refreshSeatLog(){
+  if(chatSeat==null || !seatLogOpen) return;
+  try{ const r=await fetch('/st/seat_log?seat='+chatSeat); const d=await r.json(); seatLogText=d.log||''; }catch(e){ seatLogText=''; }
+  renderSeatLog();
 }
-function wireBelief(){ const t=$('#beliefToggle'); if(t) t.onclick=()=>{ beliefsOpen=!beliefsOpen; renderBeliefs(); }; }
-// Closing the panel is what commits the conversation to the seat's read — the server
-// folds everything the ST said in ONE reflect, instead of re-writing memory per message.
-function flushChatReflect(seat){
-  if(seat==null) return;
-  try{ fetch('/st/chat/close',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({seat})}); }catch(e){}
+function renderSeatLog(){
+  if(!chatSeatLogEl) return;
+  if(chatSeat==null){ chatSeatLogEl.innerHTML=''; return; }
+  const head=`<button class="seatlog-head" id="seatLogToggle">${seatLogOpen?'▾':'▸'} What this seat has seen</button>`;
+  chatSeatLogEl.innerHTML = seatLogOpen ? head+`<div class="seatlog-body"><div class="seat-log">${esc(seatLogText||'Nothing yet.')}</div></div>` : head;
+  const t=$('#seatLogToggle'); if(t) t.onclick=()=>{ seatLogOpen=!seatLogOpen; renderSeatLog(); refreshSeatLog(); };
 }
-function closeChat(){ const s=chatSeat; chatSeat=null; chatEl.classList.remove('on'); flushChatReflect(s); }
+function closeChat(){ chatSeat=null; chatEl.classList.remove('on'); }
 function renderChat(){
   if(chatSeat==null) return; const s=seats[chatSeat]; if(!s) return;
   const lg=LOGO[s.name], col=colorOf(s.name);
@@ -4305,7 +4091,7 @@ function renderChat(){
   chatBodyEl.innerHTML=h.length?h.map(m=>`<div class="cmsg ${m.role}${m.pending?' pending':''}">${esc(m.text)}</div>`).join('')
     :`<div id="chatEmpty">Message ${esc(s.name)} privately.<br>They reply as their seat.</div>`;
   chatBodyEl.scrollTop=chatBodyEl.scrollHeight;
-  renderBeliefs();
+  renderSeatLog();
   chatTextEl.focus();
 }
 async function sendChat(){
@@ -4897,7 +4683,7 @@ function handle(evt){
     case 'setup': { grimoire=evt.grimoire; const tc=(grimoire&&grimoire.true_characters)||{}, bel=(grimoire&&grimoire.believed_characters)||{};
       const wasDealt=dealt;
       seats={}; (evt.seats||[]).forEach(s=>seats[s.seat]={name:s.name,character:tc[s.seat],believed:bel[s.seat]||tc[s.seat],alive:true,is_ghost:false,ghost_vote:true,alignment:(['minion','demon'].includes(teamOf(tc[s.seat]))?'evil':'good')});
-      Object.keys(beliefsCache).forEach(k=>delete beliefsCache[k]);   // fresh deal → fresh reads
+      seatLogText='';
       reminderTokens=(grimoire&&grimoire.reminder_tokens)||[]; bluffs=(grimoire&&grimoire.demon_bluffs)||[]; redHerring=grimoire&&grimoire.red_herring_seat;
       revealed.clear(); revealVictor=null; revealMode=false; document.body.classList.remove('reveal'); clearTimeout(clearT); squareEl.classList.remove('clearing'); nomination=null; nomPending=null; blockSeat=null; blockVotes=0; dealt=true; squareEl.classList.add('dealt');
       gameWinner=null; talkThreads={}; talkOrder=[]; talkTurnLines=new Set(); clearThinking(); renderHdrCtl();   // a fresh deal is a fresh game
@@ -4934,8 +4720,7 @@ function handle(evt){
                                oldBorder:pa==='evil'?'#d43a2a':'#3f7fd6'};   // art + name + border all swap mid-flip
         }
         seats[p.seat]=Object.assign(seats[p.seat]||{},{name:p.name,character:nc,believed:bel[p.seat]||nc,alive:p.alive,is_ghost:p.is_ghost,ghost_vote:p.ghost_vote,alignment:na});
-        if('beliefs' in p) beliefsCache[p.seat]=p.beliefs; });
-      if(chatSeat!=null) renderBeliefs();
+        });
       reminderTokens=g.reminder_tokens||[];
       const nBluffs=g.demon_bluffs||[];   // spin any bluff that was just (re)selected
       for(let i=0;i<3;i++){ if(nBluffs[i] && nBluffs[i]!==bluffs[i]) bluffAnim[i]=true; }
@@ -4962,20 +4747,17 @@ function handle(evt){
     case 'stream_end': streamEnd(evt); break;
     case 'aborted': resetToSetup(); statusEl.textContent='game aborted'; break;   // server wiped the game
     case 'public': renderSpeech(evt.entry); break;   // an AI seat spoke or nominated
-    case 'beliefs': beliefsCache[evt.seat]=evt.beliefs; if(chatSeat===evt.seat) renderBeliefs(); break;   // a seat revised its read
     case 'phase_start': {
       aiPhase.running=true;
       const lbl = evt.phase==='private_talks' ? ('Private talks — '+evt.turns+' turn'+(evt.turns>1?'s':''))
-                : evt.phase==='day_memory' ? 'End-of-day memory'
                 : evt.phase==='dawn' ? 'Dawn — final words' : 'Public discussion — moderated';
       aiPhase.label=lbl;
       add('phase', evt.phase==='private_talks' ? `&#128274; Private talks begin (Day ${evt.day}, ${evt.turns} turn${evt.turns>1?'s':''})`
-                 : evt.phase==='day_memory' ? `&#127769; End of day ${evt.day} — consolidating memory`
                  : evt.phase==='dawn' ? `&#128128; Dawn — the dead speak their final words` : `&#128172; Public discussion begins (moderated)`);
       renderDayFlow(); break; }
     case 'phase_done': {
       aiPhase.running=false; clearThinking();   // belt-and-suspenders: drop any stray thinking state
-      const nm = evt.phase==='private_talks'?'Private talks' : evt.phase==='day_memory'?'End-of-day memory' : evt.phase==='dawn'?'Dawn final words' : 'Public discussion';
+      const nm = evt.phase==='private_talks'?'Private talks' : evt.phase==='dawn'?'Dawn final words' : 'Public discussion';
       add('phase', nm+(evt.cancelled?' stopped':' complete')+'.');
       renderDayFlow(); break; }
     case 'pairing': {
@@ -5010,8 +4792,6 @@ function handle(evt){
       renderTurnTalksLive(evt.day, evt.turn);
       break; }
     case 'phase_note': statusEl.textContent=evt.text||''; add('phase', `<span class="muted">${esc(evt.text||'')}</span>`); break;
-    case 'reflect_skip': { const nm=(evt.names||[]).map(aliasOf).join(', ');
-      add('phase', `<span class="muted">memory already current — skipped ${evt.count} reflect${evt.count===1?'':'s'}${nm?' ('+esc(nm)+')':''}</span>`); break; }
     case 'ai_error': add('aierr', `&#9888; AI ${esc(evt.where||'')} error (seat ${(+evt.seat)+1}): ${esc(evt.message||'')}`); break;
     case 'system': { const ev=evt.event||{}; if(ev.event==='night_death') add('death',`&#127769; ${esc(ev.name)} was killed in the night.`); break; }
     case 'error': add('death',`<span class="k-death">error: ${esc(evt.message)}</span>`); break;

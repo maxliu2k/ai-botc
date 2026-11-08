@@ -164,7 +164,7 @@ harmless -- a ceiling only costs the tokens actually generated.
 ```
 app/
   botc.py            engine — roles, night order, win conditions
-  botc_agents.py     LLM seat agents (speak / nominate / vote / night / reflect)
+  botc_agents.py     LLM seat agents (speak / nominate / vote / night)
   botc_server.py     FastAPI app + the entire browser UI, inline
   avalon.py          provider client layer — call_model_json, streaming, usage
   model_registry.py  alias -> provider model ID tables

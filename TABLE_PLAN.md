@@ -197,7 +197,7 @@ For evil seats specifically (their night-kill and bluff prompts):
 - Kill players nobody is talking about, and leave the suspected ones alive for the
   town to execute. (Sects & Violets.)
 - If your claimed role gets information, invent information that fits its ability
-  exactly, write it into plan.strategy, and keep it consistent day to day. Sloppy
+  exactly, and keep it consistent day to day. Sloppy
   fake info is what caught the Demon in the Sects & Violets game.
 
 ### 2. Shape of the day (speak prompt: `speak_prompt` and `act(kind="speak")`)
@@ -237,16 +237,15 @@ Ravenkeeper can't share what they learned after that one line.
   may nominate". The dead can't nominate in the real rules; fix the wording.
 - Needs its own testing: pairing with dead seats, moderator fairness, turn cap.
 
-### 6. Day count in context (`_day_context`)
+### 6. Day count in context (`_seat_status`)
 - Do the arithmetic players do in their heads: alive count, and how many executions
   good can afford before evil wins at two alive.
 
-### 6b. Who talked to whom is public (new, from the Bad Moon Rising game)
-- Every seat's context lists each private-talk turn's pairings (who, not what), plus
-  anyone who sat out. A seat that never talks privately then stands out, as it does at
-  a real table. Tie to the table norms: "who has someone talked to?" is fair evidence.
-- The pairings are already emitted (`pairing` event) and stored per talk in
-  `whisper_log` (participants, day, turn); this only exposes them in `_day_context`.
+### 6b. Who talked to whom: tried and removed
+- Seats were shown each private-talk turn's pairings. Realistic, but dwarkeshsp/clocktower
+  built the same list (v15) and removed it (v16): evil's win rate fell from about a third to
+  4/19 and 4/20, because models never stop whispering to their teammates first. Our test game
+  showed the same pairing habit.
 - Extra norm: executing a claimed Outsider for their death ability can be exploited by
   a Minion faking that Outsider, so weigh it.
 

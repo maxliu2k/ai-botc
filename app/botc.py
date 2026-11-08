@@ -23,6 +23,7 @@ Storyteller-agent interface are later milestones and intentionally not here yet.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import math
 import random
@@ -286,7 +287,6 @@ class BotcPlayer:
     # model authors and revises on its own turns (who it thinks each other seat is,
     # candidate roles it hasn't ruled out, trust, suspected bluffs, prime suspects).
     # None until the seat first acts.  Never ground truth — it's what the AI believes.
-    beliefs: Optional[Dict[str, Any]] = None
 
     @property
     def alignment(self) -> str:
@@ -329,6 +329,7 @@ class BotcGameState:
     public_log: List[Dict[str, Any]] = field(default_factory=list)
     whisper_log: List[Dict[str, Any]] = field(default_factory=list)
     night_info_log: List[Dict[str, Any]] = field(default_factory=list)
+    feed: List[Dict[str, Any]] = field(default_factory=list)   # everything said or told, in order
     deaths_history: List[Dict[str, Any]] = field(default_factory=list)
     executions_history: List[Dict[str, Any]] = field(default_factory=list)
     nominations_today: List[Dict[str, Any]] = field(default_factory=list)
@@ -927,7 +928,24 @@ class BotcGame:
             "kind": kind,
         }
         self.state.public_log.append(entry)
+        self.feed(f"{entry['speaker_name']}: {entry['text']}")
         return entry
+
+    def feed(self, text: str, to: Optional[List[int]] = None) -> None:
+        """Add a line to the running record: every seat if ``to`` is None, else only those seats.
+
+        Append-only, and each seat reads its lines in order on every turn, so it remembers the
+        whole game and the provider can serve all but the newest lines from its prompt cache.
+        Never edit or reorder entries: that would break the cache from that point on."""
+        st = self.state
+        when = f"Night {st.night_number}" if "NIGHT" in st.current_phase else f"Day {st.day_number}"
+        if not st.feed or st.feed[-1]["when"] != when:
+            st.feed.append({"text": f"=== {when} ===", "to": None, "when": when})
+        st.feed.append({"text": str(text).strip(), "to": sorted(to) if to is not None else None, "when": when})
+
+    def seat_log(self, seat: int) -> str:
+        """Everything this seat has seen and said, oldest first."""
+        return "\n".join(e["text"] for e in self.state.feed if e["to"] is None or seat in e["to"])
 
     def append_system(self, text: str, kind: str = "system") -> Dict[str, Any]:
         return self.append_public(-1, text, kind)
@@ -1105,7 +1123,6 @@ class BotcGame:
                     "is_ghost": p.is_ghost, "ghost_vote_available": p.ghost_vote_available,
                     "alignment_override": p.alignment_override, "poisoned": p.poisoned,
                     "protected_tonight": p.protected_tonight, "used_oneshot": dict(p.used_oneshot),
-                    "beliefs": p.beliefs,
                 }
                 for p in st.players
             ],
@@ -1125,6 +1142,7 @@ class BotcGame:
             "winner": st.winner, "win_reason": st.win_reason,
             "public_log": list(st.public_log), "whisper_log": list(st.whisper_log),
             "night_info_log": list(st.night_info_log), "deaths_history": list(st.deaths_history),
+            "feed": list(st.feed),
             "executions_history": list(st.executions_history),
             "nominations_today": list(st.nominations_today),
             "nominators_used": sorted(st.nominators_used), "nominees_used": sorted(st.nominees_used),
@@ -1137,7 +1155,8 @@ class BotcGame:
         """Rebuild a game from ``to_snapshot`` output, bypassing the (random) deal."""
         game = cls.__new__(cls)          # skip __init__ so we don't re-deal a fresh game
         game.rng = random.Random()       # only used for future discretionary choices
-        players = [BotcPlayer(**d) for d in snap["players"]]
+        known = {f.name for f in dataclasses.fields(BotcPlayer)}   # older saves carry retired fields
+        players = [BotcPlayer(**{k: v for k, v in d.items() if k in known}) for d in snap["players"]]
         game.seat_count = len(players)
         gd = snap["grimoire"]
         grimoire = Grimoire(
@@ -1155,6 +1174,7 @@ class BotcGame:
             winner=snap.get("winner"), win_reason=snap.get("win_reason"),
             public_log=list(snap.get("public_log", [])), whisper_log=list(snap.get("whisper_log", [])),
             night_info_log=list(snap.get("night_info_log", [])),
+            feed=list(snap.get("feed", [])),
             deaths_history=list(snap.get("deaths_history", [])),
             executions_history=list(snap.get("executions_history", [])),
             nominations_today=list(snap.get("nominations_today", [])),
@@ -1708,6 +1728,10 @@ async def run_whisper_round(game: BotcGame, agent: DayAgent, *, round_idx: int,
                 if text:
                     thread["lines"].append({"speaker": speaker, "text": text})
         game.state.whisper_log.append(thread)
+        names = " and ".join(game.player(s).name for s in group)
+        game.feed("\n".join([f"Private talk between {names}:"]
+                            + [f"{game.player(l['speaker']).name}: {l['text']}" for l in thread["lines"]]
+                            + ["(end of private talk)"]), to=list(group))
         _emit(on_whisper, thread)
 
 
