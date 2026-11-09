@@ -231,11 +231,11 @@ Since the initial commit, the moderator and private-talk pairing only consider l
 seats, so the dead fall silent after their dawn final words. A dead Undertaker or
 Ravenkeeper can't share what they learned after that one line.
 - Moderator: dead seats are eligible speakers.
-- Private talks: dead seats can pick and be paired.
+- Whispers: dead seats can send and receive them.
 - They still can't nominate, and keep their one ghost vote.
 - **Bug:** the ST chat tells a dead seat "You still take part in the discussion and
   may nominate". The dead can't nominate in the real rules; fix the wording.
-- Needs its own testing: pairing with dead seats, moderator fairness, turn cap.
+- Needs its own testing: whispers with dead seats, moderator fairness, turn cap.
 
 ### 6. Day count in context (`_seat_status`)
 - Do the arithmetic players do in their heads: alive count, and how many executions
@@ -248,6 +248,12 @@ Ravenkeeper can't share what they learned after that one line.
   showed the same pairing habit.
 - Extra norm: executing a claimed Outsider for their death ability can be exploited by
   a Minion faking that Outsider, so weigh it.
+
+### 6c. Whispers replaced paired talks
+- Taken from dwarkeshsp/clocktower (MIT). One click runs 6 rounds. Each round every seat, the
+  dead too, may send one whisper to one or two players, or nothing.
+- A round runs in 3 shuffled waves. A wave acts at once, and later waves can answer earlier ones.
+- There is no pairing or consent. A three-way talk is a whisper addressed to two people.
 
 ### 7. Personas (`RAINBOW_IDENTITIES` in `app/model_registry.py`): **needs approval**
 Four of eight personas are interrogators, which feeds the loop.
@@ -337,7 +343,7 @@ From the second Sects & Violets game:
    Compare against the two earlier runs: hard-claim demands, words per line, questions,
    whether the moderator ends before the cap, whether talk reaches nomination candidates.
 2. **Full game on a test server** (separate port plus `BOTC_AUTOSAVE`, so the live save
-   is untouched): night info via ST chat, 2 private-talk turns, a short discussion,
+   is untouched): night info via ST chat, a set of whisper rounds, a short discussion,
    nominations with the UI's accusation/defence/vote rite and `record_nomination`,
    executions and night deaths through to the end. This also re-checks the earlier
    fixes: bluff sharing, the phase line, recorded nominations and deaths, everyone

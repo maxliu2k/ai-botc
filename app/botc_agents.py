@@ -103,7 +103,7 @@ TABLE_NORMS = (
 # Evil-only guidance, from the same games. Goes in evil seats' context, never anyone else's.
 EVIL_PLAYBOOK = (
     "You're evil. How strong evil teams play: coordinate early (the Demon gives each Minion a bluff "
-    "in the first private talk). Kill players nobody is talking about and leave the town's suspects "
+    "in your first whisper). Kill players nobody is talking about and leave the town's suspects "
     "alive to be executed. If your claimed role gets information, invent information that fits its "
     "ability exactly, and keep it consistent day to day; sloppy fake info "
     "is what exposes evil. Avoid fitting other people's information too neatly: the town notices. A "
@@ -300,10 +300,10 @@ _TEXT_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {"text": {"type": "string"}}, "required": ["text"],
 }
-_TARGETS_SCHEMA = {
+_WHISPER_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "properties": {"targets": {"type": "array", "items": {"type": "integer"}}},
-    "required": ["targets"],
+    "properties": {"to": {"type": "array", "items": {"type": "integer"}}, "text": {"type": "string"}},
+    "required": ["to", "text"],
 }
 _NOMINATE_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -318,17 +318,6 @@ _VOTE_SCHEMA = {
 _SLAYER_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {"target": {"type": "integer"}}, "required": ["target"],
-}
-
-_PICK_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "properties": {"target": {"type": "integer"}, "reason": {"type": "string"}},
-    "required": ["target", "reason"],
-}
-_TALK_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "properties": {"text": {"type": "string"}, "disengage": {"type": "boolean"}},
-    "required": ["text", "disengage"],
 }
 
 
@@ -354,7 +343,7 @@ def _who(game: "botc.BotcGame", seat: Any) -> Any:
 
 _MEMORY_NOTE = (
     "\n\nYOUR MEMORY: every turn you are shown everything you have seen and said this game, in "
-    "order: the public talk, your private talks, and what you and the Storyteller said to each "
+    "order: the public talk, your whispers, and what you and the Storyteller said to each "
     "other. Your private thinking does not carry over between turns, so keep your story "
     "straight from what you have already said."
 )
@@ -390,7 +379,7 @@ def _seat_brief(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
             "note": ("These 3 characters are NOT in play, so claiming one can never be "
                      "contradicted by the real player. Keep ONE for yourself and keep it "
                      "consistent all game. Your Minions did NOT receive bluffs: in your first "
-                     "private talk with each Minion, give them one of the others to claim. "
+                     "whisper to each Minion, give them one of the others to claim. "
                      "Never claim a role outside this list; it is probably in play and will be caught."),
         }
     elif game.player(player_id).team == botc.TEAM_MINION:
@@ -445,7 +434,7 @@ def _seat_status(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
     me = game.player(player_id)
     if not me.alive:
         ctx["you_are_dead"] = ("You are dead, a ghost. You still talk, share what you learned and take "
-                               "part in private talks; you can't nominate; your one ghost vote is "
+                               "part in whispers; you can't nominate; your one ghost vote is "
                                + ("still available." if me.ghost_vote_available else "spent."))
     return ctx
 
@@ -533,74 +522,32 @@ class LLMDayAgent(botc.DayAgent):
         alias = game.player(player_id).model_alias
         system = _seat_system(game, player_id)
 
-        if kind == "private_pick":
+        if kind == "whisper":
             others = [q.player_id for q in game.state.players if q.player_id != player_id]
             user = (
-                "Private-talk turn: choose ONE other player to have a private 1:1 conversation with "
-                "this turn (the dead count: ghosts still talk and may have learned things), to "
-                "coordinate, trade information, or persuade as your alignment needs. Trading roles "
-                "with someone you trust is normal; so is keeping yours close. Everyone gets a partner: "
-                "if yours is taken, you'll be paired with someone else. "
-                f"Candidates (seat=name): {_menu(game, others)}. "
-                "Set \"target\" to a seat number, with a one-line \"reason\"."
+                f"Private time, round {request.get('round')} of {request.get('rounds')}. This round you may "
+                "send one whisper to one player, or to two at once, or send nothing if you have nothing "
+                "worth saying. The dead can whisper and be whispered to. Only the people you name see "
+                "it, and nobody else knows it happened (though the Storyteller sees all). If you name "
+                "two, each of them sees who else got it. Anything whispered to you is in your log "
+                "above: answer it, or start something new. Use this as your alignment needs: evil "
+                "coordinates lies and bluffs here; good trades real reads. Trading roles (a \"role "
+                "swap\") with someone you trust is normal; so is keeping yours close. "
+                f"Players (seat=name): {_menu(game, others)}. "
+                "Set \"to\" to a list of one or two seat numbers and \"text\" to what you whisper, "
+                "1-3 sentences. To send nothing, set \"to\" to [] and \"text\" to \"\"."
             )
-            data = await self._json(alias, system, _seat_turn(game, player_id, user), _PICK_SCHEMA, max_tokens=700)
-            ti = _seat_in(data.get("target"))          # model answers 1-based; store 0-based
-            return {"target": ti if ti in others else None, "reason": _clip(data.get("reason"), 200)}
+            data = await self._json(alias, system, _seat_turn(game, player_id, user), _WHISPER_SCHEMA, max_tokens=1800)
+            # The model answers with 1-based seats; the engine drops anything invalid.
+            return {"to": [_seat_in(t) for t in data.get("to") or []], "text": _clip(data.get("text"), 700)}
 
-        if kind == "private_talk":
-            partner = request.get("partner")
-            partner_name = game.player(partner).name if isinstance(partner, int) else "?"
-            transcript = request.get("transcript") or []
-            convo = "\n".join(f"{m['who']}: {m['text']}" for m in transcript) or "(no messages yet — you open)"
+        if kind == "speak":
             user = (
-                f"You are in a PRIVATE 1:1 conversation with {partner_name} (seat {_seat_out(partner) if isinstance(partner, int) else '?'}). Only the two "
-                f"of you hear this — the rest of the table cannot (though the Storyteller sees all). Use it "
-                f"as your alignment needs: evil coordinates lies and bluffs here; good trades real reads. "
-                f"Trading roles (a \"role swap\") with someone you trust is normal.\n"
-                f"Conversation so far:\n{convo}\n\n"
-                f"Write your next message (1-3 sentences), plain text. If you want to END the conversation, "
-                f"make \"Disengage.\" (exactly, on its own) the last thing you write."
+                "Speak in the town square. Advance your alignment: make or challenge a role/info "
+                "claim, react to the last speaker, and push a read. 1-3 sentences."
             )
-            # Plain text now (no JSON): the disengage signal is the literal token "Disengage."
-            # at the end.  Retry a few times if a model (notably GLM) returns a blank turn.
-            raw = ""
-            for _ in range(4):
-                raw = (await avalon.stream_model_text(
-                    alias, system, _seat_turn(game, player_id, user), request.get("on_delta") or (lambda _c: None),
-                    max_tokens=1800, temperature=self.temperature)).strip()
-                if raw:
-                    break
-            disengage = raw.rstrip().endswith("Disengage.")
-            if disengage:
-                raw = raw.rstrip()[:-len("Disengage.")].rstrip()   # drop the sentinel from the shown message
-            return {"text": _clip(raw, 700), "disengage": disengage}
-
-        if kind in ("speak", "whisper_line"):
-            where = "the town square" if kind == "speak" else "a private whisper"
-            partners = request.get("partners")
-            aim = (
-                "Advance your alignment: make or challenge a role/info claim, react to the last "
-                "speaker, and push a read. 1-3 sentences."
-            )
-            user = f"Speak in {where}." + (f" Partners: {partners}." if partners else "") + f" {aim}"
             data = await self._json(alias, system, _seat_turn(game, player_id, user), _TEXT_SCHEMA, max_tokens=1200)
             return {"text": _clip(data.get("text"), 900)}  # empty text = deliberate silence, a real choice
-
-        if kind == "whisper_request":
-            cap = int(request.get("max_group_size", 3)) - 1
-            others = [i for i in game.living_ids() if i != player_id]
-            user = (
-                f"Optionally huddle privately this round (mutual consent only). "
-                f"List up to {cap} seat number(s) you want to whisper with, or an empty list to stay "
-                f"in the square. Candidates: {_menu(game, others)}."
-            )
-            data = await self._json(alias, system, _seat_turn(game, player_id, user), _TARGETS_SCHEMA, max_tokens=700)
-            picks: List[int] = []
-            for t in data.get("targets", []):
-                if isinstance(t, (int, float)) and int(t) in others and int(t) not in picks:
-                    picks.append(int(t))
-            return {"targets": picks[:cap]}
 
         if kind == "nominate":
             legal = [int(t) for t in (request.get("legal_targets") or [])]

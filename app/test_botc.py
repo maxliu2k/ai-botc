@@ -646,66 +646,116 @@ def test_dawn_announces_night_death() -> None:
     assert any(e["kind"] == "dawn" and "dead" in e["text"] for e in game.state.public_log)
 
 
-def test_whispers_are_private_to_participants() -> None:
-    game = _all_alive_game()
-    a, b, c = 0, 1, 2
-
-    def script(g, pid, req):
-        if req["kind"] == "whisper_request":
-            if pid == a:
-                return {"target": b}
-            if pid == b:
-                return {"target": a}
-            return {"target": None}
-        if req["kind"] == "whisper_line":
-            return {"text": f"secret from {pid}"}
-        return {"text": ""}
-
-    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script), round_idx=0))
-    assert len(game.state.whisper_log) == 1
-    thread = game.state.whisper_log[0]
-    assert set(thread["participants"]) == {a, b} and len(thread["lines"]) == 4
-    # The whisper appears for participants only.
-    assert game.build_day_observation(a)["my_whispers"]
-    assert game.build_day_observation(b)["my_whispers"]
-    assert game.build_day_observation(c)["my_whispers"] == []
-
-
-def test_whisper_forms_capped_group_huddle() -> None:
+def test_whispers_reach_only_the_people_named() -> None:
     game = _all_alive_game()
     a, b, c, d = 0, 1, 2, 3
 
-    # a hosts: a wants b and c; b and c want a (mutual) -> 3-way {a,b,c}.
-    # d wants a too, but the cap is 3 and the huddle is full -> d stays out.
-    wants = {a: [b, c], b: [a], c: [a], d: [a]}
-
     def script(g, pid, req):
-        if req["kind"] == "whisper_request":
-            return {"targets": wants.get(pid, [])}
-        if req["kind"] == "whisper_line":
-            return {"text": f"from {pid}"}
-        return {"text": ""}
+        assert req["kind"] == "whisper"
+        return {"to": [b, c], "text": "meet me"} if pid == a else {"to": [], "text": ""}
 
-    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script), round_idx=0, max_group_size=3))
+    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script)))
     assert len(game.state.whisper_log) == 1
-    group = game.state.whisper_log[0]["participants"]
-    assert set(group) == {a, b, c} and len(group) <= 3
-    assert d not in group
-    # Each of the three participants spoke once per pass (2 passes) -> 6 lines.
-    assert len(game.state.whisper_log[0]["lines"]) == 6
+    w = game.state.whisper_log[0]
+    assert w["participants"] == [a, b, c] and w["speaker_id"] == a and w["text"] == "meet me"
+    line = f"Whisper from {game.player(a).name} to {game.player(b).name} and {game.player(c).name}: meet me"
+    for seat in (a, b, c):
+        assert line in game.seat_log(seat)
+        assert game.build_day_observation(seat)["my_whispers"]
+    assert "meet me" not in game.seat_log(d)
     assert game.build_day_observation(d)["my_whispers"] == []
 
 
-def test_non_mutual_whisper_request_forms_no_group() -> None:
+def test_whisper_needs_a_valid_recipient_and_words() -> None:
     game = _all_alive_game()
-    # a wants b, but b wants nobody -> no consent -> no huddle.
-    def script(g, pid, req):
-        if req["kind"] == "whisper_request":
-            return {"targets": [1]} if pid == 0 else {"targets": []}
-        return {"text": "x"}
+    replies = {0: {"to": [], "text": "to nobody"}, 1: {"to": [2], "text": "  "}, 2: {"to": [2], "text": "to myself"},
+               3: {"to": [99, "x", None], "text": "bad seats"}, 4: {}}
 
-    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script), round_idx=0))
+    def script(g, pid, req):
+        return replies.get(pid, {"to": [], "text": ""})
+
+    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script)))
     assert game.state.whisper_log == []
+
+
+def test_whisper_goes_to_at_most_two_people() -> None:
+    game = _all_alive_game()
+
+    def script(g, pid, req):
+        return {"to": [1, 1, 2, 3, 4], "text": "hi"} if pid == 0 else {"to": [], "text": ""}
+
+    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script)))
+    assert game.state.whisper_log[0]["participants"] == [0, 1, 2]
+    assert "hi" not in game.seat_log(3)
+
+
+def test_dead_seats_whisper_and_can_be_whispered_to() -> None:
+    game = _all_alive_game()
+    game.player(1).alive = False
+    asked = set()
+
+    def script(g, pid, req):
+        asked.add(pid)
+        return {"to": [0], "text": "from beyond"} if pid == 1 else {"to": [1], "text": "hello ghost"} if pid == 2 else {}
+
+    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script)))
+    assert asked == {p.player_id for p in game.state.players}
+    assert "from beyond" in game.seat_log(0) and "hello ghost" in game.seat_log(1)
+
+
+def test_later_waves_see_earlier_whispers_and_a_wave_acts_at_once() -> None:
+    game = _all_alive_game()
+    n = len(game.state.players)
+    seen, waves = {}, []
+
+    class Agent(ScriptedDayAgent):
+        async def act(self, g, pid, req):
+            seen[pid] = g.seat_log(pid)    # what a real prompt would be built from
+            await asyncio.sleep(0)         # like the network call: the rest of the wave starts now
+            return {"to": [(pid + 1) % n], "text": f"note{pid}"}
+
+    async def on_wave(wave):
+        waves.append(list(wave))
+
+    asyncio.run(run_whisper_round(game, Agent(None), on_wave=on_wave))
+    assert len(waves) == 3 and sorted(s for w in waves for s in w) == list(range(n))
+    wave_of = {s: i for i, w in enumerate(waves) for s in w}
+    for pid in range(n):
+        sender = (pid - 1) % n
+        assert (f"note{sender}" in seen[pid]) == (wave_of[sender] < wave_of[pid])
+
+
+def test_whisper_round_stops_when_told() -> None:
+    game = _all_alive_game()
+    asked = []
+
+    def script(g, pid, req):
+        asked.append(pid)
+        return {}
+
+    waves_run = []
+
+    async def on_wave(wave):
+        waves_run.append(wave)
+
+    asyncio.run(run_whisper_round(game, ScriptedDayAgent(script), on_wave=on_wave, should_stop=lambda: len(waves_run) == 1))
+    assert len(waves_run) == 1 and sorted(asked) == sorted(waves_run[0])
+
+
+def test_llm_whisper_turns_board_seats_into_engine_seats() -> None:
+    from app import botc_agents
+
+    game = _all_alive_game()
+    captured = {}
+
+    class Agent(botc_agents.LLMDayAgent):
+        async def _json(self, alias, system, user, schema, *, max_tokens):
+            captured.update(user=user, schema=schema)
+            return {"to": [3, 4], "text": "  psst  "}
+
+    r = asyncio.run(Agent().act(game, 0, {"kind": "whisper", "round": 2, "rounds": 6}))
+    assert r == {"to": [2, 3], "text": "psst"}
+    assert "round 2 of 6" in captured["user"] and captured["schema"]["required"] == ["to", "text"]
 
 
 def test_run_day_executes_voted_player() -> None:

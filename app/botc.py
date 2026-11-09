@@ -1569,21 +1569,19 @@ async def run_other_night(game: BotcGame, agent: Optional[NightAgent] = None,
 # The discussion is turn-based so every speaker reasons over an up-to-date
 # transcript (accuracy).  The LLM layer may *prefetch* the next speaker while
 # the current one "talks" (the only place parallelism is allowed); the night
-# remains strictly serial.  Whispers are bounded 1:1 exchanges, private to the
-# two participants.
+# remains strictly serial.  Whispers are single messages, private to the
+# sender and the people they name.
 # ==========================================================================
 
 class DayAgent:
     """Resolves a single player's daytime decision.
 
-    ``request["kind"]`` is one of: ``speak``, ``whisper_request``,
-    ``whisper_line``, ``nominate``, ``vote``, ``slayer``.  ``observation`` is a
-    fresh ``build_day_observation`` snapshot.  Response shapes:
+    ``request["kind"]`` is one of: ``speak``, ``whisper``, ``nominate``,
+    ``vote``, ``slayer``.  Response shapes:
 
-      * speak / whisper_line -> ``{"text": str}``  (empty text = stay silent)
-      * whisper_request       -> ``{"targets": [int, ...]}`` (people to huddle
-        with this round, up to ``max_group_size - 1``; a single ``{"target": id}``
-        is still accepted). A huddle forms only on mutual desire.
+      * speak                 -> ``{"text": str}``  (empty text = stay silent)
+      * whisper               -> ``{"to": [int, ...], "text": str}`` (one or two
+        seats; an empty list or empty text sends nothing)
       * nominate              -> ``{"target": Optional[int], "statement": str}``
       * vote                  -> ``{"vote": bool, "statement": str}``
       * slayer                -> ``{"target": Optional[int]}``
@@ -1603,10 +1601,10 @@ class AutoDayAgent(DayAgent):
 
     async def act(self, game: "BotcGame", player_id: int, request: Dict[str, Any]) -> Dict[str, Any]:
         kind = request.get("kind")
-        if kind in ("speak", "whisper_line"):
+        if kind == "speak":
             return {"text": ""}
-        if kind == "whisper_request":
-            return {"target": None}
+        if kind == "whisper":
+            return {"to": [], "text": ""}
         if kind == "nominate":
             return {"target": None, "statement": ""}
         if kind == "vote":
@@ -1640,99 +1638,65 @@ def open_day(game: BotcGame, *, on_public=None, on_system=None) -> Optional[str]
     return game.check_win()
 
 
-# ---- structured whispers --------------------------------------------------
-def _coerce_whisper_targets(resp: Any, living: List[int], self_id: int, cap: int) -> List[int]:
-    """Read a whisper request into a list of desired partners.
+# ---- whispers -------------------------------------------------------------
+# Private time is rounds of single messages, the way dwarkeshsp/clocktower (MIT) runs it. There
+# are no rooms and nobody has to agree: each round every seat, the dead too, may send one whisper
+# to one or two players, or nothing. A back-and-forth is just replies over later rounds, and a
+# seat can keep several going at once.
+WHISPER_ROUNDS = 6
+WHISPER_WAVES = 3           # a round runs in this many groups, so later ones can answer earlier ones
+MAX_WHISPER_RECIPIENTS = 2
 
-    Accepts ``{"targets": [...]}`` (preferred) or a single ``{"target": id}``
-    (back-compat).  Filters to living others, de-duplicates, and caps the count.
-    """
-    raw: List[Any] = []
-    if isinstance(resp, dict):
-        if isinstance(resp.get("targets"), list):
-            raw = resp["targets"]
-        elif resp.get("target") is not None:
-            raw = [resp["target"]]
+
+def whisper_waves(seats: List[int], rng: random.Random) -> List[List[int]]:
+    """Shuffle the seats and cut them into waves. A wave acts at once; waves go in order."""
+    order = list(seats)
+    rng.shuffle(order)
+    n = len(order)
+    return [order[i * n // WHISPER_WAVES:(i + 1) * n // WHISPER_WAVES] for i in range(WHISPER_WAVES)]
+
+
+def _whisper_recipients(resp: Any, game: BotcGame, sender: int) -> List[int]:
+    """The valid people a whisper is addressed to, capped."""
+    seats = {p.player_id for p in game.state.players}
     out: List[int] = []
-    for t in raw:
-        if isinstance(t, int) and t in living and t != self_id and t not in out:
+    for t in (resp or {}).get("to") or []:
+        if isinstance(t, int) and t in seats and t != sender and t not in out:
             out.append(t)
-        if len(out) >= cap:
-            break
-    return out
+    return out[:MAX_WHISPER_RECIPIENTS]
 
 
-def _form_whisper_groups(requests: Dict[int, set], max_size: int) -> List[List[int]]:
-    """Group players into capped huddles by *mutual* whisper-desire.
+async def run_whisper_round(game: BotcGame, agent: DayAgent, *, round_no: int = 1,
+                            rounds: int = WHISPER_ROUNDS, turn: int = 1, on_whisper=None,
+                            on_wave=None, should_stop=None) -> None:
+    """One round: every seat, in shuffled waves, may send one whisper.
 
-    An edge exists only when two players each named the other (consent).  Groups
-    are connected components of that graph, grown breadth-first and capped at
-    ``max_size`` (a popular hub just fills its huddle and the rest stay in the
-    town square).  Each player ends up in at most one group; players whose
-    desired partners were all taken simply don't whisper this round.
+    A whisper reaches the logs of its sender and recipients as soon as it lands, so the next
+    wave can already answer it. ``on_wave`` is awaited with each wave's seats before it runs.
     """
-    assigned: set = set()
-    groups: List[List[int]] = []
-    for seed in sorted(requests):  # seat-order seeds -> deterministic
-        if seed in assigned:
-            continue
-        group = [seed]
-        assigned.add(seed)
-        frontier = [seed]
-        while frontier and len(group) < max_size:
-            cur = frontier.pop(0)
-            for t in sorted(requests.get(cur, ())):
-                if len(group) >= max_size:
-                    break
-                if t in assigned:
-                    continue
-                if cur in requests.get(t, set()):  # mutual consent
-                    group.append(t)
-                    assigned.add(t)
-                    frontier.append(t)
-        if len(group) >= 2:
-            groups.append(group)
-        else:
-            assigned.discard(seed)  # solo this round; may be pulled by a later seed
-    return groups
+    day = game.state.day_number
+    request = {"kind": "whisper", "round": round_no, "rounds": rounds}
 
+    async def one(seat: int) -> None:
+        resp = await agent.act(game, seat, dict(request))
+        to = _whisper_recipients(resp, game, seat)
+        text = str((resp or {}).get("text", "")).strip()
+        if not to or not text:
+            return
+        name = game.player(seat).name
+        entry = {"day": day, "turn": turn, "round": round_no, "kind": "whisper",
+                 "participants": [seat, *to], "speaker_id": seat, "speaker_name": name, "text": text}
+        game.state.whisper_log.append(entry)
+        names = " and ".join(game.player(t).name for t in to)
+        game.feed(f"Whisper from {name} to {names}: {text}", to=[seat, *to])
+        _emit(on_whisper, entry)
 
-async def run_whisper_round(game: BotcGame, agent: DayAgent, *, round_idx: int,
-                            max_group_size: int = 3, exchange_rounds: int = 2, on_whisper=None) -> None:
-    """One structured whisper round: declare partners, form capped huddles, talk.
-
-    Huddles are 2..``max_group_size`` players (default 3, the common BOTC cap).
-    Within a huddle each participant may speak once per pass for
-    ``exchange_rounds`` passes (round-robin in seat order).  Disjoint huddles are
-    logically independent, so the LLM layer may run them concurrently; the night
-    stays serial.
-    """
-    game.state.current_phase = PHASE_DAY_DISCUSSION
-    living = game.living_ids()
-    requests: Dict[int, set] = {}
-    for pid in living:
-        resp = await agent.act(game, pid, {"kind": "whisper_request", "max_group_size": max_group_size,
-                                           "observation": game.build_day_observation(pid)})
-        targets = _coerce_whisper_targets(resp, living, pid, max_group_size - 1)
-        if targets:
-            requests[pid] = set(targets)
-    for group in _form_whisper_groups(requests, max_group_size):
-        thread = {"day": game.state.day_number, "round": round_idx, "participants": list(group), "lines": []}
-        for _ in range(exchange_rounds):
-            for speaker in group:  # round-robin
-                partners = [x for x in group if x != speaker]
-                resp = await agent.act(game, speaker, {"kind": "whisper_line", "thread": dict(thread),
-                                                       "partners": partners,
-                                                       "observation": game.build_day_observation(speaker)})
-                text = str((resp or {}).get("text", "")).strip()
-                if text:
-                    thread["lines"].append({"speaker": speaker, "text": text})
-        game.state.whisper_log.append(thread)
-        names = " and ".join(game.player(s).name for s in group)
-        game.feed("\n".join([f"Private talk between {names}:"]
-                            + [f"{game.player(l['speaker']).name}: {l['text']}" for l in thread["lines"]]
-                            + ["(end of private talk)"]), to=list(group))
-        _emit(on_whisper, thread)
+    for wave in whisper_waves([p.player_id for p in game.state.players], game.rng):
+        if should_stop and should_stop():
+            return
+        if on_wave:
+            await on_wave(wave)
+        await asyncio.gather(*[one(s) for s in wave])
 
 
 # ---- slayer (public day ability) -----------------------------------------
@@ -1934,17 +1898,17 @@ def resolve_execution(game: BotcGame, *, on_public=None, on_system=None) -> Opti
 
 
 # ---- full day orchestrator ------------------------------------------------
-async def run_day(game: BotcGame, agent: Optional[DayAgent] = None, *, whisper_rounds: int = 1,
-                  max_group_size: int = 3, discussion_turns: Optional[int] = None,
+async def run_day(game: BotcGame, agent: Optional[DayAgent] = None, *, whisper_rounds: int = WHISPER_ROUNDS,
+                  discussion_turns: Optional[int] = None,
                   on_public=None, on_system=None, on_whisper=None) -> None:
     agent = agent or AutoDayAgent()
     open_day(game, on_public=on_public, on_system=on_system)
     if game.state.game_over:
         return
     game.reset_for_new_day()
+    game.state.current_phase = PHASE_DAY_DISCUSSION
     for r in range(whisper_rounds):
-        await run_whisper_round(game, agent, round_idx=r, max_group_size=max_group_size,
-                                on_whisper=on_whisper)
+        await run_whisper_round(game, agent, round_no=r + 1, rounds=whisper_rounds, on_whisper=on_whisper)
     await run_slayer_window(game, agent, on_public=on_public, on_system=on_system)
     if game.state.game_over:
         return
@@ -1964,8 +1928,7 @@ async def run_botc_game(
     day_agent: Optional[DayAgent] = None,
     *,
     max_days: int = 20,
-    whisper_rounds: int = 1,
-    max_group_size: int = 3,
+    whisper_rounds: int = WHISPER_ROUNDS,
     discussion_turns: Optional[int] = None,
     on_info=None,
     on_system=None,
@@ -1991,8 +1954,7 @@ async def run_botc_game(
     days = 0
     while not game.state.game_over and days < max_days:
         days += 1
-        await run_day(game, day_agent, whisper_rounds=whisper_rounds,
-                      max_group_size=max_group_size, discussion_turns=discussion_turns,
+        await run_day(game, day_agent, whisper_rounds=whisper_rounds, discussion_turns=discussion_turns,
                       on_public=on_public, on_system=on_system, on_whisper=on_whisper)
         if game.state.game_over:
             break

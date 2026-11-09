@@ -3,9 +3,9 @@
 A Blood on the Clocktower table where every seat is a different frontier model,
 refereed by a human Storyteller through a browser UI.
 
-Twelve model aliases are available; eight are dealt by default. Each seat keeps
-its own private, subjective read of the table, talks to other seats in
-one-on-one whispers the others never see, argues in public discussion, and
+Twelve model aliases are available; eight are dealt by default. Each seat knows
+only what it has seen and been told, talks to other seats in
+private whispers the rest of the table never sees, argues in public discussion, and
 votes. Seats speak aloud through per-model ElevenLabs voices. Behind the town
 square, a procedurally generated city renders in a Web Worker.
 

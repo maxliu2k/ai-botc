@@ -22,7 +22,6 @@ import json
 import logging
 import mimetypes
 import os
-import random
 import time
 import urllib.error
 import urllib.request
@@ -294,7 +293,7 @@ STATE: Dict[str, Any] = {
     "game": None,          # the editable game in interactive Storyteller mode
     "chats": {},           # seat -> [{"role": "st"|"llm", "text": ...}] private ST↔LLM chat
     "disc": None,          # open client-driven public discussion: turn-selection state
-    "ai_busy": False,      # a long-running AI phase (private talks / public discussion) is in flight
+    "ai_busy": False,      # a long-running AI phase (whispers / public discussion) is in flight
     "ai_cancel": False,    # the ST asked to stop the running phase
     "ai_task": None,       # the phase's asyncio task
     "dawn_pending": set(), # seats killed this past night, awaiting their dawn final words
@@ -461,7 +460,7 @@ async def _light_all(seats: List[int], what: str) -> None:
 async def _ai_call(seat: int, coro, timeout: float = None, what: str = "speak"):
     """Run a seat's model call showing a live 'thinking' indicator for that seat, and
     (if timeout given) bounding it so a stalled provider can't hang a phase. ``what`` says
-    what the seat is working on (pick/talk/vote/memory/...), and colours its bloom."""
+    what the seat is working on (talk/vote/...), and colours its bloom."""
     emit_transient("thinking", seat=seat, active=True, what=what)
     try:
         return await (asyncio.wait_for(coro, timeout=timeout) if timeout else coro)
@@ -996,21 +995,17 @@ async def st_seat_log(seat: int) -> JSONResponse:
 
 
 # --------------------------------------------------------------------------
-# Day-phase private talks + timed public discussion.
+# Day-phase whispers + timed public discussion.
 #
-# Private talks: each living seat privately names ONE other seat to talk to; the
-# picks are matched into pairs by a MAX-WEIGHT matching (mutual pick = weight 2,
-# one-way = 1) so the most-wanted conversations happen and leftovers sit out the
-# turn.  Each pair then converses 1:1 until either side disengages.  That whole
-# pass is one "turn"; a day runs several (more early, when evil must line up its
-# bluffs).  Transcripts land in each participant's log.  Public discussion is director-led: a neutral moderator
-# model picks who speaks next each turn and ends it when the conversation is spent.
+# Whispers: rounds of single messages (botc.run_whisper_round). Each round every seat, in
+# shuffled waves, may send one whisper to one or two players or nothing, and whatever it sends
+# lands in those seats' logs at once. One click runs one private time of WHISPER_ROUNDS rounds.
+# Public discussion is director-led: a neutral moderator model picks who speaks next each turn
+# and ends it when the conversation is spent.
 #
-# Pairs converse concurrently (they're independent — "simultaneously"); within a
-# pair it's strictly turn-based.  A model failure on one seat is surfaced and that
-# seat skipped, never masked — one flaky model must not abort the whole table.
+# A model failure on one seat is surfaced and that seat skipped, never masked: one flaky model
+# must not abort the whole table.
 # --------------------------------------------------------------------------
-MAX_TALK_MSGS = 6          # hard cap per private conversation (seats usually disengage sooner)
 # A single model call in a phase must return within this, or it's abandoned — the
 # OpenRouter client has no timeout of its own, so one stalled provider call would
 # otherwise freeze the whole phase forever.  Fast turns (picks/talks) get a tight
@@ -1023,170 +1018,42 @@ def _cancelled() -> bool:
     return bool(STATE.get("ai_cancel"))
 
 
-def _max_weight_matching(edges: List[List[int]]) -> List[tuple]:
-    """Exact max-weight matching over a tiny edge set (<= ~15 edges).  Each edge is
-    [weight, a, b]; returns the chosen (a, b) pairs.  Backtracking with pruning —
-    trivial at this size, and exact where greedy would not be.  On equal weight,
-    more pairs wins (get as many seats talking as the weight allows)."""
-    best = {"score": (-1, -1), "m": []}
+class _WhisperSeats(botc.DayAgent):
+    """The real day agent, with the seat lit up, a time limit, and failures shown not raised."""
 
-    def rec(i: int, used: set, w: int, chosen: List[tuple]) -> None:
-        score = (w, len(chosen))
-        if score > best["score"]:
-            best["score"] = score
-            best["m"] = list(chosen)
-        for j in range(i, len(edges)):
-            _w, a, b = edges[j]
-            if a in used or b in used:
-                continue
-            used.add(a); used.add(b); chosen.append((a, b))
-            rec(j + 1, used, w + _w, chosen)
-            chosen.pop(); used.discard(a); used.discard(b)
-
-    rec(0, set(), 0, [])
-    return best["m"]
-
-
-def _optimal_pairs(picks: Dict[int, Any]) -> List[tuple]:
-    """Turn each seat's single pick into pairs.  A MUTUAL pick (both chose each other)
-    is the ideal conversation, so it's weighted above two one-way picks (3 vs 1) — a
-    mutual is never broken up just to seat two indifferent partners."""
-    directed: Dict[tuple, int] = {}
-    for a, t in picks.items():
-        if not isinstance(t, int) or t == a or t not in picks:
-            continue
-        key = (min(a, t), max(a, t))
-        directed[key] = directed.get(key, 0) + 1     # 1 = one-way, 2 = mutual
-    edges = sorted(([3 if c == 2 else 1, a, b] for (a, b), c in directed.items()),
-                   key=lambda e: (-e[0], e[1], e[2]))
-    pairs = _max_weight_matching(edges)
-    # Order each pair opener-first: the seat that wanted it opens; if mutual, lower seat.
-    ordered: List[tuple] = []
-    for a, b in pairs:
-        if picks.get(a) == b and picks.get(b) != a:
-            ordered.append((a, b))
-        elif picks.get(b) == a and picks.get(a) != b:
-            ordered.append((b, a))
-        else:
-            ordered.append((a, b) if a < b else (b, a))
-    return ordered
-
-
-def _pair_leftovers(game: "botc.BotcGame", leftovers: List[int]) -> List[tuple]:
-    """Everyone talks. Seats the preference matching couldn't place (their pick was taken, or
-    their call failed) are paired with each other at random. With an odd number of living
-    players one seat has to sit out: the one that talked most recently, so nobody sits out
-    twice running (ties broken at random)."""
-    left = list(leftovers)
-    random.shuffle(left)
-    if len(left) % 2:
-        def last_talk(s: int):
-            turns = [(w.get("day") or 0, w.get("turn") or 0) for w in game.state.whisper_log
-                     if s in w.get("participants", [])]
-            return max(turns) if turns else (-1, -1)
-        left.remove(max(left, key=last_talk))
-    return [(left[i], left[i + 1]) for i in range(0, len(left), 2)]
-
-
-async def _collect_picks(game: "botc.BotcGame") -> Dict[int, Any]:
-    """Ask every seat, concurrently, who it wants to talk to this turn. The dead take part:
-    ghosts talk at a real table, and a dead info role still has results to share."""
-    seats = [p.player_id for p in game.state.players]
-
-    async def one(seat: int):
-        if _cancelled():
-            return seat, None
+    async def act(self, game: "botc.BotcGame", player_id: int, request: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            r = await _ai_call(seat, _AI_DAY.act(game, seat, {"kind": "private_pick"}), _TALK_CALL_TIMEOUT,
-                               what="pick")
-            return seat, r.get("target")
-        except Exception as exc:  # surfaced (incl. timeout), not masked — this seat sits out
-            LOGGER.exception("private_pick failed seat=%s", seat)
-            emit("ai_error", where="private_pick", seat=seat, message=f"{type(exc).__name__}: {exc}")
-            return seat, None
-
-    await _light_all(seats, "pick")
-    results = await asyncio.gather(*[one(s) for s in seats])
-    return {s: t for s, t in results}
+            return await _ai_call(player_id, _AI_DAY.act(game, player_id, request), _TALK_CALL_TIMEOUT, what="talk")
+        except Exception as exc:   # incl. timeout: this seat just doesn't whisper this round
+            LOGGER.exception("whisper failed seat=%s", player_id)
+            emit("ai_error", where="whisper", seat=player_id, message=f"{type(exc).__name__}: {exc}")
+            return {}
 
 
-async def _run_conversation(game: "botc.BotcGame", opener: int, other: int, day: int, turn: int) -> None:
-    """One private 1:1, opener-first, until someone disengages or the cap is hit."""
-    order = [opener, other]
-    thread = f"d{day}t{turn}-{opener}-{other}"
-    transcript: List[tuple] = []   # (speaker_seat, text)
-    for k in range(MAX_TALK_MSGS):
-        if _cancelled():
-            break
-        speaker, partner = order[k % 2], order[(k + 1) % 2]
-        # Live-stream the line to spectators (transient — history keeps only the final 'talk'
-        # events).  A viewer with this turn's panel open watches the words arrive token by
-        # token, exactly like public discussion.
-        emit_transient("talk_live", phase="start", thread=thread, day=day, turn=turn,
-                       speaker=speaker, speaker_name=game.player(speaker).name, partner=partner)
-
-        def _od(chunk: str, _t=thread, _s=speaker) -> None:
-            emit_transient("talk_live", phase="delta", thread=_t, speaker=_s, delta=chunk)
-
-        try:
-            r = await _ai_call(speaker, _AI_DAY.act(game, speaker, {
-                "kind": "private_talk", "partner": partner, "on_delta": _od,
-                "transcript": [{"who": game.player(s).name, "text": t} for s, t in transcript],
-            }), _TALK_CALL_TIMEOUT, what="talk")
-        except Exception as exc:   # incl. timeout — end this conversation rather than hang the phase
-            LOGGER.exception("private_talk failed seat=%s", speaker)
-            emit("ai_error", where="private_talk", seat=speaker, message=f"{type(exc).__name__}: {exc}")
-            emit_transient("talk_live", phase="end", thread=thread)
-            break
-        emit_transient("talk_live", phase="end", thread=thread)
-        text = str((r or {}).get("text", "")).strip()
-        disengage = bool((r or {}).get("disengage"))
-        if not text:   # rare: still empty after the agent's retries — end quietly, never show a blank turn
-            break
-        transcript.append((speaker, text))
-        emit("talk", thread=thread, day=day, turn=turn, speaker=speaker,
-             speaker_name=game.player(speaker).name, partner=partner,
-             partner_name=game.player(partner).name, text=text, disengage=disengage)
-        if disengage:
-            break
-    game.state.whisper_log.append({
-        "participants": [opener, other], "day": day, "turn": turn, "kind": "private_talk",
-        "messages": [{"speaker_id": s, "speaker_name": game.player(s).name, "text": t}
-                     for s, t in transcript],
-    })
-    if transcript:
-        names = f"{game.player(opener).name} and {game.player(other).name}"
-        game.feed("\n".join([f"Private talk between {names}:"]
-                            + [f"{game.player(s).name}: {t}" for s, t in transcript]
-                            + ["(end of private talk)"]), to=[opener, other])
+def _emit_whisper(w: Dict[str, Any]) -> None:
+    """Whispers among the same people share one thread in the Storyteller's viewer."""
+    seats = sorted(w["participants"])
+    emit("talk", thread=f"d{w['day']}t{w['turn']}-" + "-".join(map(str, seats)), day=w["day"], turn=w["turn"],
+         round=w["round"], seats=seats, speaker=w["speaker_id"], speaker_name=w["speaker_name"], text=w["text"])
 
 
-async def _run_private_turn(game: "botc.BotcGame", day: int, turn: int) -> None:
-    picks = await _collect_picks(game)
-    if _cancelled():
-        return
-    pairs = _optimal_pairs(picks)
-    pairs += _pair_leftovers(game, [s for s in picks if s not in {x for pr in pairs for x in pr}])
-    paired = {s for pr in pairs for s in pr}
-    unpaired = [s for s in picks if s not in paired]
-    emit("pairing", day=day, turn=turn,
-         pairs=[[a, b] for a, b in pairs], unpaired=unpaired,
-         picks={str(s): t for s, t in picks.items()})
-    # Pairs are independent → converse concurrently; within a pair it stays serial.
-    await asyncio.gather(*[_run_conversation(game, a, b, day, turn) for a, b in pairs])
+async def _light_wave(wave: List[int]) -> None:
+    await _light_all(wave, "talk")
 
 
-async def _run_private_phase(game: "botc.BotcGame", turns: int, start_turn: int = 1) -> None:
+async def _run_private_phase(game: "botc.BotcGame", rounds: int, turn: int) -> None:
     day = game.state.day_number
-    emit("phase_start", phase="private_talks", day=day, turns=turns)
+    emit("phase_start", phase="private_talks", day=day, rounds=rounds)
     try:
-        for turn in range(start_turn, start_turn + turns):
+        for n in range(1, rounds + 1):
             if _cancelled():
                 break
-            await _run_private_turn(game, day, turn)
-    except Exception as exc:  # defensive — never leave the board locked
-        LOGGER.exception("private talks phase crashed")
-        emit("error", message=f"private talks: {exc}")
+            emit("whisper_round", day=day, turn=turn, round=n, rounds=rounds)
+            await botc.run_whisper_round(game, _WhisperSeats(), round_no=n, rounds=rounds, turn=turn,
+                                         on_whisper=_emit_whisper, on_wave=_light_wave, should_stop=_cancelled)
+    except Exception as exc:  # defensive: never leave the board locked
+        LOGGER.exception("whisper phase crashed")
+        emit("error", message=f"whispers: {exc}")
     finally:
         emit("phase_done", phase="private_talks", day=day, cancelled=_cancelled())
         STATE["ai_busy"] = False
@@ -1389,17 +1256,15 @@ def _start_phase(coro) -> JSONResponse:
 
 @app.post("/st/ai/private_talks")
 async def st_ai_private_talks(req: Request) -> JSONResponse:
-    """Run EXACTLY ONE private-talks turn.  The old auto-schedule (3 turns on day 1, etc.)
-    ran away with the day; the Storyteller now paces talks one turn per click.  Turn numbers
-    continue across triggers within the same day, so every trigger is its own object in the
-    log — Day 2 Turn 1, Day 2 Turn 2, ... — never merged."""
+    """Run one private time: WHISPER_ROUNDS rounds of whispers. Turn numbers continue across
+    clicks within a day, so each click is its own object in the log (Day 2 Turn 1, Turn 2, ...)."""
     game = STATE.get("game")
     if game is None:
         return JSONResponse({"error": "no editable game — call /st/new first"}, status_code=400)
     day = game.state.day_number
     prev = max([int(w.get("turn") or 0) for w in game.state.whisper_log
                 if w.get("day") == day] or [0])
-    resp = _start_phase(_run_private_phase(game, 1, start_turn=prev + 1))
+    resp = _start_phase(_run_private_phase(game, botc.WHISPER_ROUNDS, prev + 1))
     return resp
 
 
@@ -1849,8 +1714,7 @@ _INDEX_HTML = r"""<!doctype html>
      is reserved for SPEAKING (the voice is playing). Hover a seat for the words. */
   /* Hues 50/120/180/235 deg (~60 deg apart), memory achromatic; speaking's red sits near 8. */
   .seat.waiting{ --wc:92,105,255; }                          /* speak: what to say (blue, 235) */
-  .seat.waiting[data-what="pick"]{ --wc:55,235,235; }        /* choosing a talk partner (cyan, 180) */
-  .seat.waiting[data-what="talk"]{ --wc:62,234,62; }         /* in a private talk (green, 120) */
+  .seat.waiting[data-what="talk"]{ --wc:62,234,62; }         /* writing a whisper (green, 120) */
   .seat.waiting[data-what="vote"]{ --wc:255,219,41; }        /* deciding a vote (gold, 50) */
   @keyframes seatwait{
     0%,100%{ transform:translate(-50%,-50%) scale(.88); opacity:.55; }
@@ -2156,8 +2020,6 @@ _INDEX_HTML = r"""<!doctype html>
   @media (prefers-reduced-motion:reduce){ .hub .banner{ animation:none; } }
   .hub .banner.good{ color:#5b9bf0; text-shadow:0 0 16px rgba(70,130,220,.95), 0 0 56px rgba(70,130,220,.55), 0 3px 10px rgba(0,0,0,.85); }
   .hub .banner.evil{ color:#e8503f; text-shadow:0 0 16px rgba(226,60,40,.95), 0 0 56px rgba(226,60,40,.55), 0 3px 10px rgba(0,0,0,.85); }
-  .tv-msg.tv-liveline{ opacity:.95; } .tv-cursor{ color:var(--gold); animation:tvblink 1s steps(2) infinite; }
-  @keyframes tvblink{ 50%{ opacity:0; } }
   /* Bottom-left: the three demon-bluff slots. Each is a real .token (same parchment, art, curved
      name, alignment border, and deal-spin as the circle tokens), just laid out in a fixed-size row. */
   /* --sc .554 = 41/74: a bluff waiting in the bar is the same size as the reminder token it becomes
@@ -2354,8 +2216,8 @@ _INDEX_HTML = r"""<!doctype html>
   @keyframes bubbleIn{ from{ opacity:0; scale:.85; } to{ opacity:1; scale:1; } }
   @keyframes bubbleOut{ from{ opacity:1; } to{ opacity:0; } }
   .nb.ai{ background:#1f2d3a; border-color:#3a5a72; color:#cfe4f3; } .nb.ai:hover{ background:#26384a; } .nb.ai.busy{ opacity:.7; cursor:default; }
-  /* Public-log line for a turn of private talks: one clickable handle per Day/Turn that pops open
-     that turn's model↔model conversations (the messages themselves stay out of the log). */
+  /* Public-log line for a turn of whispers: one clickable handle per Day/Turn that pops open
+     that turn's model↔model whispers (the messages themselves stay out of the log). */
   .k-talkturn{ text-align:center; margin:4px 0; }
   .talkturn-line{ cursor:pointer; display:inline-block; color:var(--gold-dim); font:600 11.5px var(--sans);
     border:1px solid var(--edge); border-radius:7px; padding:3px 11px; transition:background .12s, border-color .12s, color .12s; }
@@ -2387,7 +2249,7 @@ _INDEX_HTML = r"""<!doctype html>
   @keyframes blink{ 50%{ opacity:0; } }
   .cmsg.streaming::after{ content:'▋'; color:var(--gold-dim); margin-left:1px; animation:blink 1s steps(1) infinite; }
   .endrow{ display:flex; gap:10px; margin:6px 0 2px; } .endrow .hbtn{ flex:1; padding:12px; font-size:15px; text-align:center; }
-  /* Private-talks viewer overlay: each conversation as a two-sided chat, grouped by day/turn. */
+  /* Whisper viewer overlay: each group's whispers as a chat, grouped by day/turn. */
   .talks-panel{ width:640px; }
   .tv-day{ color:var(--gold); font:600 14px var(--serif); margin:14px 0 4px; border-bottom:1px solid var(--edge); padding-bottom:3px; } .tv-day:first-of-type{ margin-top:2px; }
   .tv-turn{ color:var(--gold-dim); font:600 11px var(--sans); text-transform:uppercase; letter-spacing:1px; margin:9px 0 5px; }
@@ -2398,10 +2260,9 @@ _INDEX_HTML = r"""<!doctype html>
   .tv-msg.r{ background:#1e2b38; margin-left:auto; }
   .tv-thread{ display:flex; flex-direction:column; }
   .tv-who{ display:block; color:var(--gold-dim); font:600 10.5px var(--sans); margin-bottom:1px; }
-  .tv-dis{ color:var(--faint); font-style:italic; font-size:10.5px; }
   .tv-empty{ color:var(--faint); font-style:italic; }
   /* The seat's own private PLAN — its agenda + intended moves, set apart from the read. */
-  /* Day-flow control bar (private talks / public discussion / stop) — a pill fixed at bottom-centre. */
+  /* Day-flow control bar (whispers / public discussion / stop) — a pill fixed at bottom-centre. */
   #dayflow{ position:fixed; bottom:16px; left:50%; translate:-50% 0; z-index:38; display:none; gap:8px;
     align-items:center; padding:7px 9px; border-radius:12px; background:linear-gradient(#2a0e12,#190609);
     border:1px solid var(--gold-dim); box-shadow:0 10px 34px rgba(0,0,0,.7); }
@@ -2485,7 +2346,7 @@ _INDEX_HTML = r"""<!doctype html>
   <ul>
     <li><b>1</b> Seat manager</li>
     <li><b>5</b> Bag builder</li>
-    <li><b>P</b> Private talks</li>
+    <li><b>P</b> Whispers</li>
     <li><b>H</b> Hide all UI (3D backdrop only)</li>
     <li><b>hold N</b> Advance night / day</li>
     <li><b>hold G</b> End the game</li>
@@ -2737,11 +2598,11 @@ let gameWinner=null;               // 'GOOD' | 'EVIL' if a winner was ever recor
 let postgame=false;                // the game has ended (hold G): Grimoire revealed, seats give post-game comments
 const postgameComments={};         // seat -> its post-game comment (cached so re-clicking doesn't regenerate)
 function isEnded(){ return postgame || !!gameWinner; }
-let talkThreads={}, talkOrder=[];  // private model↔model conversations, keyed by thread id, for the viewer
+let talkThreads={}, talkOrder=[];  // private model↔model whispers, keyed by thread id, for the viewer
 let talkTurnLines=new Set();        // "day:turn" keys already given a clickable line in the public log
 let startedThisSession=false, pendingResume=null;  // a fresh open shows setup; a prior game on the server is offered as "Resume", not auto-started
 const thinkingSeats=new Map();     // seat -> what its in-flight model call is doing (speak/pick/talk/vote)
-const THINK_LABEL={speak:'thinking what to say', pick:'choosing who to talk to', talk:'in a private talk',
+const THINK_LABEL={speak:'thinking what to say', talk:'writing a whisper',
                    vote:'deciding their vote'};
 let pendingAnim={}, dealFlag=false, settleT=0, clearT=0;  // one-shot token animations keyed by seat; dealFlag = the deal spin is in flight; settleT = post-flip re-render; clearT = post-reveal auto-clear
 let bluffAnim={}, bluffSettleT=0;  // one-shot spin for a bluff token when it's (re)selected; bluffSettleT = its post-spin settle
@@ -2753,7 +2614,7 @@ const FLIP_MS=900, DEAL_MS=2400, DEAL_STAGGER_MS=380, SETTLE_PAD_MS=90;
 // what keeps the hop organic. SWEEP_TRAVEL_MS is fed to CSS as --step and is also the delay before
 // the vote is counted, so the count still lands exactly as the hand arrives.
 const SWEEP_MS=500, SWEEP_TRAVEL_MS=330, SWEEP_PAUSE_MS=SWEEP_MS-SWEEP_TRAVEL_MS;
-let aiPhase={running:false, label:''};   // a long-running AI day phase (private talks / discussion)
+let aiPhase={running:false, label:''};   // a long-running AI day phase (whispers / discussion)
 let nomination=null;               // {nominator, nominee, votes:Set<seat>, running, runTally} — the live nomination, or null
 let blockSeat=null, blockVotes=0;  // who is currently on the block, and the vote count that put them there
 let nomPending=null;               // seat armed as nominator (right-clicked their square); next right-click picks the nominee
@@ -4054,7 +3915,7 @@ function askText(title, cb){
   inp.focus();
 }
 /* Player panel: clicking a seat opens the private ST↔LLM chat for that seat (plus what
-   that seat has seen). Model↔model private talks live in the public log instead — one "Day X, Turn X" line
+   that seat has seen). Model↔model whispers live in the public log instead — one "Day X, Turn X" line
    per turn, which pops open that turn's conversations. */
 let chatSeat=null; const chatHistory={};
 let seatLogOpen=false, seatLogText='';   // the seat's own running log, as the model reads it
@@ -4132,7 +3993,7 @@ async function sendStPublic(){
 $('#stpubSend').onclick=sendStPublic;
 stpubTextEl.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendStPublic(); } });
 
-// ---- Day-flow controls: run private talks, then a timed public discussion ----
+// ---- Day-flow controls: run whispers, then a timed public discussion ----
 const dayflowEl=$('#dayflow');
 function renderDayFlow(){
   if(!dayflowEl) return;
@@ -4156,7 +4017,7 @@ function renderDayFlow(){
       +`<button class="df-btn stop" data-df="stop">Stop</button>`;
     return;
   }
-  dayflowEl.innerHTML=`<button class="df-btn" data-df="talks">Private talks<small>one turn</small></button>`
+  dayflowEl.innerHTML=`<button class="df-btn" data-df="talks">Whispers<small>6 rounds</small></button>`
     +`<button class="df-btn" data-df="disc">Public discussion</button>`;
 }
 
@@ -4211,7 +4072,7 @@ async function dayFlowAction(a){
   if(a!=='talks') return;
   const url = '/st/ai/private_talks';
   try{
-    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({turns:1})});
+    const r=await fetch(url,{method:'POST'});
     const d=await r.json(); if(!r.ok) statusEl.textContent='error: '+(d.error||r.status);
   }catch(e){ statusEl.textContent='error: '+e; }
 }
@@ -4266,7 +4127,7 @@ function renderHdrCtl(){
   const el=$('#hdrctl'); if(!el) return;
   let html='';
   // (The "Talks (N)" header button is gone — the per-turn lines in the LOG are the one home
-  // for private talks now; the P key still opens the all-days viewer if ever needed.)
+  // for whispers now; the P key still opens the all-days viewer if ever needed.)
   if(pendingResume && !dealt) html+=`<button class="hbtn" data-hc="resume" title="Continue the game the server is still holding">&#8635; Resume game</button>`;
   if(!dealt){ /* nothing in the header — press 5 to build the bag and deal */ }
   else if(isEnded()) html+=`<button class="hbtn" data-hc="new">&#43; New Game</button>`;
@@ -4430,49 +4291,45 @@ function newGame(){ resetGame(); logEl.innerHTML=''; startGame(); }
 $('#hdrctl').addEventListener('click',e=>{ const b=e.target.closest('[data-hc]'); if(!b) return;
   const a=b.dataset.hc; if(a==='talks') openTalksViewer(); else if(a==='bag') bagBuilder(); else if(a==='new') newGame(); else if(a==='resume') resumeGame(); else if(a==='abort') abortGame(); else if(a==='grim') copyGrimoire(); });
 
-// ---- Private-talks viewer: every model↔model conversation as a two-sided chat ----
+// ---- Whisper viewer: every group's whispers, as a chat ----
+function threadHtml(t){
+  const who=t.seats.map(s=>esc(aliasOf(nameOfSeat(s)))).join(t.seats.length>2?', ':' &harr; ');
+  return `<div class="tv-thread"><div class="tv-pair">${who}</div>`
+    +t.messages.map(m=>`<div class="tv-msg ${m.seat===t.seats[0]?'l':'r'}"><span class="tv-who">${esc(aliasOf(m.name))}</span>${esc(m.text)}</div>`).join('')
+    +`</div>`;
+}
 function openTalksViewer(){
   const byDay={};
   talkOrder.forEach(id=>{ const t=talkThreads[id]; if(t){ (byDay[t.day]=byDay[t.day]||[]).push(t); } });
-  let html=`<div class="panel talks-panel"><h3>&#128274; Private talks</h3>`;
+  let html=`<div class="panel talks-panel"><h3>&#128274; Whispers</h3>`;
   const days=Object.keys(byDay).map(Number).sort((a,b)=>a-b);
-  if(!days.length) html+=`<div class="tv-empty">No private talks yet — run a Private talks phase.</div>`;
+  if(!days.length) html+=`<div class="tv-empty">No whispers yet.</div>`;
   days.forEach(day=>{
     html+=`<div class="tv-day">Day ${day}</div>`;
     const byTurn={}; byDay[day].forEach(t=>{ (byTurn[t.turn]=byTurn[t.turn]||[]).push(t); });
     Object.keys(byTurn).map(Number).sort((a,b)=>a-b).forEach(turn=>{
-      html+=`<div class="tv-turn">Turn ${turn}</div>`;
-      byTurn[turn].forEach(t=>{
-        html+=`<div class="tv-thread"><div class="tv-pair">${esc(aliasOf(nameOfSeat(t.seats[0])))} &harr; ${esc(aliasOf(nameOfSeat(t.seats[1])))}</div>`;
-        t.messages.forEach(m=>{ const side=m.seat===t.seats[0]?'l':'r';
-          html+=`<div class="tv-msg ${side}"><span class="tv-who">${esc(aliasOf(m.name))}</span>${esc(m.text)}${m.disengage?' <span class="tv-dis">(disengaged)</span>':''}</div>`; });
-        html+=`</div>`;
-      });
+      html+=`<div class="tv-turn">Turn ${turn}</div>`+byTurn[turn].map(threadHtml).join('');
     });
   });
   html+=`<div style="margin-top:14px"><button class="btn" id="tvclose">Close</button></div></div>`;
   overlay.innerHTML=html; overlay.classList.add('on');
   $('#tvclose').onclick=closeOverlay;
 }
+function talkTurnLine(day, turn){
+  const key=day+':'+turn; if(talkTurnLines.has(key)) return; talkTurnLines.add(key);
+  add('talkturn', `<span class="talkturn-line" data-day="${day}" data-turn="${turn}">&#128274; Day ${day}, Turn ${turn} — whispers</span>`);
+}
 function nameOfSeat(s){ return (seats[s]&&seats[s].name)||('Seat '+(s+1)); }
-// One turn's private talks, popped from its public-log line: every pair that spoke that turn.
-// The one-turn viewer is LIVE: while its day/turn is streaming, every delta re-renders it, so
-// the ST watches each conversation arrive word by word (like the public discussion log).
+// One turn's whispers, popped from its public-log line. While it's open, each whisper that
+// lands re-renders it, so the ST can watch them arrive.
 let talksView=null;   // {day, turn} while the viewer is open
 function renderTurnTalks(){
   if(!talksView) return;
   const day=talksView.day, turn=talksView.turn;
   const threads=talkOrder.map(id=>talkThreads[id]).filter(t=>t && t.day===day && t.turn===turn);
-  let html=`<div class="panel talks-panel"><h3>&#128274; Private talks — Day ${day}, Turn ${turn}</h3>`;
-  if(!threads.length) html+=`<div class="tv-empty">Waiting for the seats to pair up…</div>`;
-  threads.forEach(t=>{
-    html+=`<div class="tv-thread"><div class="tv-pair">${esc(aliasOf(nameOfSeat(t.seats[0])))} &harr; ${esc(aliasOf(nameOfSeat(t.seats[1])))}</div>`;
-    t.messages.forEach(m=>{ const side=m.seat===t.seats[0]?'l':'r';
-      html+=`<div class="tv-msg ${side}"><span class="tv-who">${esc(aliasOf(m.name))}</span>${esc(m.text)}${m.disengage?' <span class="tv-dis">(disengaged)</span>':''}</div>`; });
-    if(t.live) html+=`<div class="tv-msg ${t.live.seat===t.seats[0]?'l':'r'} tv-liveline"><span class="tv-who">${esc(aliasOf(t.live.name))}</span>${esc(t.live.buf)}<span class="tv-cursor">&#9613;</span></div>`;
-    else if(!t.messages.length) html+=`<div class="tv-empty">…</div>`;
-    html+=`</div>`;
-  });
+  let html=`<div class="panel talks-panel"><h3>&#128274; Whispers — Day ${day}, Turn ${turn}</h3>`;
+  if(!threads.length) html+=`<div class="tv-empty">Waiting for the first whispers…</div>`;
+  html+=threads.map(threadHtml).join('');
   html+=`<div style="margin-top:14px"><button class="btn" id="tvclose">Close</button></div></div>`;
   const pn0=overlay.querySelector('.talks-panel'), keepScroll=pn0?pn0.scrollTop:null, atBottom=pn0? (pn0.scrollTop+pn0.clientHeight>=pn0.scrollHeight-40) : true;
   overlay.innerHTML=html; overlay.classList.add('on');
@@ -4749,46 +4606,28 @@ function handle(evt){
     case 'public': renderSpeech(evt.entry); break;   // an AI seat spoke or nominated
     case 'phase_start': {
       aiPhase.running=true;
-      const lbl = evt.phase==='private_talks' ? ('Private talks — '+evt.turns+' turn'+(evt.turns>1?'s':''))
+      const lbl = evt.phase==='private_talks' ? 'Whispers'
                 : evt.phase==='dawn' ? 'Dawn — final words' : 'Public discussion — moderated';
       aiPhase.label=lbl;
-      add('phase', evt.phase==='private_talks' ? `&#128274; Private talks begin (Day ${evt.day}, ${evt.turns} turn${evt.turns>1?'s':''})`
+      add('phase', evt.phase==='private_talks' ? `&#128274; Whispers begin (Day ${evt.day})`
                  : evt.phase==='dawn' ? `&#128128; Dawn — the dead speak their final words` : `&#128172; Public discussion begins (moderated)`);
       renderDayFlow(); break; }
     case 'phase_done': {
       aiPhase.running=false; clearThinking();   // belt-and-suspenders: drop any stray thinking state
-      const nm = evt.phase==='private_talks'?'Private talks' : evt.phase==='dawn'?'Dawn final words' : 'Public discussion';
+      const nm = evt.phase==='private_talks'?'Whispers' : evt.phase==='dawn'?'Dawn final words' : 'Public discussion';
       add('phase', nm+(evt.cancelled?' stopped':' complete')+'.');
       renderDayFlow(); break; }
-    case 'pairing': {
-      // The turn's log line and its thread objects exist the moment the turn BEGINS — the ST
-      // can click the line straight away and watch the conversations stream in live.
-      const ttKey=evt.day+':'+evt.turn;
-      if(!talkTurnLines.has(ttKey)){ talkTurnLines.add(ttKey);
-        add('talkturn', `<span class="talkturn-line" data-day="${evt.day}" data-turn="${evt.turn}">&#128274; Day ${evt.day}, Turn ${evt.turn} — private talks</span>`); }
-      (evt.pairs||[]).forEach(pr=>{
-        const id=`d${evt.day}t${evt.turn}-${pr[0]}-${pr[1]}`;   // must mirror the server's thread ids
-        if(!talkThreads[id]){ talkThreads[id]={day:evt.day, turn:evt.turn, seats:[pr[0],pr[1]], messages:[], live:null}; talkOrder.push(id); }
-      });
-      renderTurnTalksLive(evt.day, evt.turn);
+    case 'whisper_round': {
+      // The turn's log line exists from the first round, so the ST can open it and watch.
+      talkTurnLine(evt.day, evt.turn);
+      aiPhase.label=`Whispers — round ${evt.round} of ${evt.rounds}`;
+      renderDayFlow(); renderTurnTalksLive(evt.day, evt.turn);
       break; }
-    case 'talk_live': {   // transient: one talk line streaming in (start/delta/end)
-      const th=talkThreads[evt.thread]; if(!th) break;
-      if(evt.phase==='start') th.live={seat:evt.speaker, name:evt.speaker_name, buf:''};
-      else if(evt.phase==='delta'){ if(th.live) th.live.buf+=(evt.delta||''); }
-      else th.live=null;   // 'end' — the final text arrives as the persistent 'talk' event
-      renderTurnTalksLive(th.day, th.turn);
-      break; }
-    case 'talk': {
-      // The finished line. Thread objects normally already exist from 'pairing'; the creation
-      // here is a fallback for reconnects replaying a backlog with no live phase running.
+    case 'talk': {   // one whisper (or, from an older save, one line of a paired talk)
       let th=talkThreads[evt.thread];
-      if(!th){ th=talkThreads[evt.thread]={day:evt.day, turn:evt.turn, seats:[evt.speaker, evt.partner], messages:[], live:null}; talkOrder.push(evt.thread); }
-      th.messages.push({seat:evt.speaker, name:evt.speaker_name, text:evt.text, disengage:!!evt.disengage});
-      th.live=null;
-      const ttKey=evt.day+':'+evt.turn;
-      if(!talkTurnLines.has(ttKey)){ talkTurnLines.add(ttKey);
-        add('talkturn', `<span class="talkturn-line" data-day="${evt.day}" data-turn="${evt.turn}">&#128274; Day ${evt.day}, Turn ${evt.turn} — private talks</span>`); }
+      if(!th){ th=talkThreads[evt.thread]={day:evt.day, turn:evt.turn, seats:evt.seats||[evt.speaker, evt.partner], messages:[]}; talkOrder.push(evt.thread); }
+      th.messages.push({seat:evt.speaker, name:evt.speaker_name, text:evt.text});
+      talkTurnLine(evt.day, evt.turn);
       renderTurnTalksLive(evt.day, evt.turn);
       break; }
     case 'phase_note': statusEl.textContent=evt.text||''; add('phase', `<span class="muted">${esc(evt.text||'')}</span>`); break;
