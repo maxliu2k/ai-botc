@@ -76,8 +76,7 @@ def _script_sheet() -> str:
 TABLE_NORMS = (
     "\n\nHOW EXPERIENCED PLAYERS PLAY (the table's norms):\n"
     "- Most real talk happens in private chats: soft claims, trading roles with someone you trust, "
-    "a small circle of trust. Public talk is shorter, and nobody announces their role to the whole "
-    "town early on; that would be strange.\n"
+    "a small circle of trust. Public talk is shorter.\n"
     "- Claiming is about timing and role. Low-risk roles (many Outsiders) often claim early so the "
     "table can count Outsiders. Info roles usually share privately first: announcing a result early "
     "lets evil fit its claims and kills around it. Soft claims can be partial (\"I'm an Outsider\", "
@@ -505,10 +504,9 @@ class LLMDayAgent(botc.DayAgent):
             round_no, rounds = progress
             user = (
                 f"It's your turn in the town square (round {round_no} of {rounds}; everyone gets a turn each "
-                "round). The whole town hears this, so it's not the place to claim your role or share your "
-                "results; those go in whispers, unless the day count has forced everyone to claim. You don't "
+                "round). The whole town hears this. You don't "
                 "have to speak: at a real table most people are quiet most of the time. If what you are going to say contributes no new information, just stay quiet. "
-                "Worth saying aloud: a read, a reaction, a question, a "
+                "Worth saying aloud: a claim if the timing is right, a read, a reaction, a question, a "
                 "theory about the setup, or an answer if someone just named you. If the Storyteller has "
                 "announced that nominations are open, you may nominate (\"I nominate <name>\"). If you speak, "
                 "1-2 short sentences the way you would at a real table; a fragment or a joke is fine. Reply "

@@ -848,13 +848,13 @@ def test_a_pass_is_held_back_but_real_words_are_not() -> None:
     assert not is_silent("Pass the salt") and not is_silent("Red is odd")
 
 
-def test_town_square_prompt_offers_a_pass_and_keeps_claims_private() -> None:
+def test_town_square_prompt_offers_a_pass_and_allows_public_claims() -> None:
     from app import botc_agents
 
     game = _all_alive_game()
     _, system, user = botc_agents.LLMDayAgent().speak_prompt(game, 0, progress=(2, 2))
-    assert "round 2 of 2" in user and "exactly: PASS" in user and "those go in whispers" in user
-    assert "nobody announces their role" in system
+    assert "round 2 of 2" in user and "exactly: PASS" in user and "a claim if the timing is right" in user
+    assert "those go in whispers" not in user and "nobody announces their role" not in system
     assert "contributes no new information, just stay quiet" in user
     assert "win at all costs, not to be nice" in system
 

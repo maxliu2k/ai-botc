@@ -261,7 +261,7 @@ Ravenkeeper can't share what they learned after that one line.
 - Every seat, the dead too, gets a turn in shuffled order and may pass.
 - A living seat that was just named replies next, at most once a round.
 - A round where nobody speaks ends the discussion.
-- Public talk isn't where roles get claimed; the prompt and the table norms both say so.
+- Public role claims are allowed; the claiming norm above covers when they tend to happen.
 
 ### 7. Personas (`RAINBOW_IDENTITIES` in `app/model_registry.py`): **needs approval**
 Four of eight personas are interrogators, which feeds the loop.
