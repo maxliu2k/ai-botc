@@ -997,8 +997,8 @@ async def st_seat_log(seat: int) -> JSONResponse:
 # --------------------------------------------------------------------------
 # Day-phase whispers + timed public discussion.
 #
-# Whispers: rounds of single messages (botc.run_whisper_round). Each round every seat, in
-# shuffled waves, may send one whisper to one or two players or nothing, and whatever it sends
+# Whispers: rounds of single messages (botc.run_whisper_round). Each round every seat
+# may send one whisper to one or two players or nothing, and whatever it sends
 # lands in those seats' logs at once. One click runs one private time of WHISPER_ROUNDS rounds.
 # Public discussion is director-led: a neutral moderator model picks who speaks next each turn
 # and ends it when the conversation is spent.

@@ -252,7 +252,8 @@ Ravenkeeper can't share what they learned after that one line.
 ### 6c. Whispers replaced paired talks
 - Taken from dwarkeshsp/clocktower (MIT). One click runs 6 rounds. Each round every seat, the
   dead too, may send one whisper to one or two players, or nothing.
-- A round runs in 3 shuffled waves. A wave acts at once, and later waves can answer earlier ones.
+- Everyone writes at once, so a reply waits for the next round. The upstream repo uses 3 waves per
+  round, which allows replies within a round but triples the wait.
 - There is no pairing or consent. A three-way talk is a whisper addressed to two people.
 
 ### 7. Personas (`RAINBOW_IDENTITIES` in `app/model_registry.py`): **needs approval**

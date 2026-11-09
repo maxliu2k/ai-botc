@@ -1644,7 +1644,7 @@ def open_day(game: BotcGame, *, on_public=None, on_system=None) -> Optional[str]
 # to one or two players, or nothing. A back-and-forth is just replies over later rounds, and a
 # seat can keep several going at once.
 WHISPER_ROUNDS = 6
-WHISPER_WAVES = 3           # a round runs in this many groups, so later ones can answer earlier ones
+WHISPER_WAVES = 1           # groups per round; above 1, later groups can answer earlier ones, but each costs a model call's wait
 MAX_WHISPER_RECIPIENTS = 2
 
 

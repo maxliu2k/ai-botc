@@ -703,7 +703,20 @@ def test_dead_seats_whisper_and_can_be_whispered_to() -> None:
     assert "from beyond" in game.seat_log(0) and "hello ghost" in game.seat_log(1)
 
 
+def test_a_round_is_one_group_by_default() -> None:
+    game = _all_alive_game()
+    waves = []
+
+    async def on_wave(wave):
+        waves.append(list(wave))
+
+    asyncio.run(run_whisper_round(game, ScriptedDayAgent(lambda g, pid, req: {}), on_wave=on_wave))
+    assert len(waves) == 1 and sorted(waves[0]) == [p.player_id for p in game.state.players]
+
+
 def test_later_waves_see_earlier_whispers_and_a_wave_acts_at_once() -> None:
+    from app import botc as engine
+
     game = _all_alive_game()
     n = len(game.state.players)
     seen, waves = {}, []
@@ -717,7 +730,12 @@ def test_later_waves_see_earlier_whispers_and_a_wave_acts_at_once() -> None:
     async def on_wave(wave):
         waves.append(list(wave))
 
-    asyncio.run(run_whisper_round(game, Agent(None), on_wave=on_wave))
+    default = engine.WHISPER_WAVES
+    engine.WHISPER_WAVES = 3
+    try:
+        asyncio.run(run_whisper_round(game, Agent(None), on_wave=on_wave))
+    finally:
+        engine.WHISPER_WAVES = default
     assert len(waves) == 3 and sorted(s for w in waves for s in w) == list(range(n))
     wave_of = {s: i for i, w in enumerate(waves) for s in w}
     for pid in range(n):
