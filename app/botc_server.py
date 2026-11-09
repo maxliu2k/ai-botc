@@ -4017,7 +4017,7 @@ function renderDayFlow(){
       +`<button class="df-btn stop" data-df="stop">Stop</button>`;
     return;
   }
-  dayflowEl.innerHTML=`<button class="df-btn" data-df="talks">Whispers<small>6 rounds</small></button>`
+  dayflowEl.innerHTML=`<button class="df-btn" data-df="talks">Whispers<small>5 rounds</small></button>`
     +`<button class="df-btn" data-df="disc">Public discussion</button>`;
 }
 

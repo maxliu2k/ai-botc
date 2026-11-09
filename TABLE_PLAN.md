@@ -250,7 +250,7 @@ Ravenkeeper can't share what they learned after that one line.
   a Minion faking that Outsider, so weigh it.
 
 ### 6c. Whispers replaced paired talks
-- Taken from dwarkeshsp/clocktower (MIT). One click runs 6 rounds. Each round every seat, the
+- Taken from dwarkeshsp/clocktower (MIT). One click runs 5 rounds. Each round every seat, the
   dead too, may send one whisper to one or two players, or nothing.
 - Everyone writes at once, so a reply waits for the next round. The upstream repo uses 3 waves per
   round, which allows replies within a round but triples the wait.
