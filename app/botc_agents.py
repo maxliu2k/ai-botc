@@ -146,6 +146,7 @@ def _persona(name: str) -> str:
 # sitting at a table with people they know. The models are playing as themselves, against
 # other named models, so let them have a rapport — and a history.
 VOICE = (
+    "\n\nYOUR GOAL: your goal is to win at all costs, not to be nice to each other."
     "\n\nHOW TO TALK: you are at a real table with the other players — colleagues, friends "
     "and rivals you know and have played against before. Talk like a person in a live game, "
     "not like an assistant writing an analysis. Address people by name, react to what was "
@@ -506,8 +507,8 @@ class LLMDayAgent(botc.DayAgent):
                 f"It's your turn in the town square (round {round_no} of {rounds}; everyone gets a turn each "
                 "round). The whole town hears this, so it's not the place to claim your role or share your "
                 "results; those go in whispers, unless the day count has forced everyone to claim. You don't "
-                "have to speak: at a real table most people are quiet most of the time. If you'd only repeat "
-                "or agree with what's been said, pass. Worth saying aloud: a read, a reaction, a question, a "
+                "have to speak: at a real table most people are quiet most of the time. If what you are going to say contributes no new information, just stay quiet. "
+                "Worth saying aloud: a read, a reaction, a question, a "
                 "theory about the setup, or an answer if someone just named you. If the Storyteller has "
                 "announced that nominations are open, you may nominate (\"I nominate <name>\"). If you speak, "
                 "1-2 short sentences the way you would at a real table; a fragment or a joke is fine. Reply "
@@ -549,8 +550,8 @@ class LLMDayAgent(botc.DayAgent):
             others = [q.player_id for q in game.state.players if q.player_id != player_id]
             user = (
                 f"Private time, round {request.get('round')} of {request.get('rounds')}. This round you may "
-                "send one whisper to one player, or to two at once, or send nothing if you have nothing "
-                "worth saying. The dead can whisper and be whispered to. Only the people you name see "
+                "send one whisper to one player, or to two at once, or send nothing. If what you are going to say contributes no new information, just stay quiet. "
+                "The dead can whisper and be whispered to. Only the people you name see "
                 "it, and nobody else knows it happened (though the Storyteller sees all). If you name "
                 "two, each of them sees who else got it. Anything whispered to you is in your log "
                 "above: answer it, or start something new. Use this as your alignment needs: evil "

@@ -775,6 +775,7 @@ def test_llm_whisper_turns_board_seats_into_engine_seats() -> None:
     r = asyncio.run(Agent().act(game, 0, {"kind": "whisper", "round": 2, "rounds": 6}))
     assert r == {"to": [2, 3], "text": "psst"}
     assert "round 2 of 6" in captured["user"] and captured["schema"]["required"] == ["to", "text"]
+    assert "contributes no new information, just stay quiet" in captured["user"]
 
 
 def _square(seats=4, rounds=2):
@@ -854,6 +855,8 @@ def test_town_square_prompt_offers_a_pass_and_keeps_claims_private() -> None:
     _, system, user = botc_agents.LLMDayAgent().speak_prompt(game, 0, progress=(2, 2))
     assert "round 2 of 2" in user and "exactly: PASS" in user and "those go in whispers" in user
     assert "nobody announces their role" in system
+    assert "contributes no new information, just stay quiet" in user
+    assert "win at all costs, not to be nice" in system
 
 
 def test_run_day_executes_voted_player() -> None:
