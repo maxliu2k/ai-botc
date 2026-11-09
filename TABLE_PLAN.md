@@ -256,6 +256,13 @@ Ravenkeeper can't share what they learned after that one line.
   round, which allows replies within a round but triples the wait.
 - There is no pairing or consent. A three-way talk is a whisper addressed to two people.
 
+### 6d. The moderator was replaced by shuffled turns
+- Section 3 is history: the moderator model is gone. Each discussion is 2 rounds (`TownSquare`).
+- Every seat, the dead too, gets a turn in shuffled order and may pass.
+- A living seat that was just named replies next, at most once a round.
+- A round where nobody speaks ends the discussion.
+- Public talk isn't where roles get claimed; the prompt and the table norms both say so.
+
 ### 7. Personas (`RAINBOW_IDENTITIES` in `app/model_registry.py`): **needs approval**
 Four of eight personas are interrogators, which feeds the loop.
 

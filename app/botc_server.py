@@ -208,8 +208,7 @@ async def st_costs() -> JSONResponse:
 
     Text cost is what OpenRouter actually billed (returned per call), not an estimate from a
     price table — so it stays correct when a model is repriced. Voice cost is characters
-    actually synthesized (cache hits excluded) at the Flash v2.5 rate. The moderator is
-    broken out separately: it is not a seat, so its spend isn't any player's."""
+    actually synthesized (cache hits excluded) at the Flash v2.5 rate."""
     text_usage = avalon.usage_snapshot()
     alias_to_name = {a: n for n, a in ROSTER_ALIAS.items()}
     rows: Dict[str, Dict[str, Any]] = {}
@@ -228,8 +227,6 @@ async def st_costs() -> JSONResponse:
         # A call OpenRouter didn't price (non-OpenRouter route, or a failure) would silently
         # understate the total, so surface how many were actually costed.
         r["uncostedCalls"] = r.get("uncostedCalls", 0) + max(0, int(u.get("calls", 0)) - int(u.get("costed_calls", 0)))
-        if alias == _DIRECTOR_ALIAS:
-            r["role"] = "moderator"
 
     for name, v in _TTS_USAGE.items():
         r = row(name)
@@ -240,7 +237,7 @@ async def st_costs() -> JSONResponse:
         r["totalUSD"] = round(r["textUSD"] + r["voiceUSD"], 6)
         r["textUSD"] = round(r["textUSD"], 6); r["voiceUSD"] = round(r["voiceUSD"], 6)
 
-    ordered = sorted(rows.values(), key=lambda r: (r["role"] == "moderator", -r["totalUSD"]))
+    ordered = sorted(rows.values(), key=lambda r: -r["totalUSD"])
     return JSONResponse({
         "rows": ordered,
         "totals": {
@@ -473,22 +470,38 @@ _STREAM_N = [0]
 
 async def _stream_text(seat: int, kind: str, alias: str, system: str, user: str, *,
                        max_tokens: int = 450, temperature: float = 0.7, extra: dict = None,
-                       persist: bool = True) -> str:
+                       persist: bool = True, may_pass: bool = False) -> str:
     """Stream a pure-text turn to the clients token by token and return the full text.
     Protocol: ``stream_start`` (so a client knows the line exists), transient ``stream_delta``
     per chunk (live only — never bloats history), and ``stream_end`` carrying the final text.
     ``kind`` routes the client render (speak / postgame / chat).  ``persist`` keeps start/end
     in the backlog (public speeches, post-game) vs transient (private ST chat).  A brief
-    'thinking' ping covers the gap before the first token (reasoning models delay it)."""
+    'thinking' ping covers the gap before the first token (reasoning models delay it).
+    With ``may_pass`` the line is held back until it can't be a pass, so a seat that stays quiet
+    never shows up in the log or the voices; it returns "" and emits nothing."""
     _STREAM_N[0] += 1
     sid = f"s{_STREAM_N[0]}"
     boundary = emit if persist else emit_transient
-    boundary("stream_start", id=sid, seat=seat, stream_kind=kind, **(extra or {}))
+    started = [False]
+
+    def begin() -> None:
+        started[0] = True
+        boundary("stream_start", id=sid, seat=seat, stream_kind=kind, **(extra or {}))
+
+    if not may_pass:
+        begin()
+    held = [""]
     what = "speak"   # every streamed turn (speech, night action, ST chat) reads as "thinking what to say"
     emit_transient("thinking", seat=seat, active=True, what=what)
     first = [False]
 
     def on_delta(chunk: str) -> None:
+        if not started[0]:
+            held[0] += chunk
+            if botc_agents.could_be_silent(held[0]):
+                return
+            begin()
+            chunk = held[0]
         if not first[0]:
             first[0] = True
             emit_transient("thinking", seat=seat, active=False, what=what)
@@ -501,10 +514,15 @@ async def _stream_text(seat: int, kind: str, alias: str, system: str, user: str,
             timeout=_TALK_CALL_TIMEOUT)
     except Exception as exc:
         emit_transient("thinking", seat=seat, active=False)
-        boundary("stream_end", id=sid, seat=seat, stream_kind=kind, text="", error=str(exc))
+        if started[0]:
+            boundary("stream_end", id=sid, seat=seat, stream_kind=kind, text="", error=str(exc))
         raise
     emit_transient("thinking", seat=seat, active=False)
     text = (text or "").strip()
+    if not started[0]:
+        if botc_agents.is_silent(text):
+            return ""
+        begin()
     boundary("stream_end", id=sid, seat=seat, stream_kind=kind, text=text, **(extra or {}))
     return text
 
@@ -686,7 +704,7 @@ async def st_op(req: Request) -> JSONResponse:
         elif op == "toggle_alive":
             s = int(body["seat"]); was_alive = game.player(s).alive
             game.st_set_alive(s, not was_alive)
-            # Record it so the seats (and the moderator) know who died, when and how. A day
+            # Record it so the seats know who died, when and how. A day
             # death of the seat on the block is the execution; any other day death (Slayer,
             # Virgin, ...) is logged plainly. Reviving undoes the record (usually a misclick).
             if was_alive:
@@ -1000,8 +1018,7 @@ async def st_seat_log(seat: int) -> JSONResponse:
 # Whispers: rounds of single messages (botc.run_whisper_round). Each round every seat
 # may send one whisper to one or two players or nothing, and whatever it sends
 # lands in those seats' logs at once. One click runs one private time of WHISPER_ROUNDS rounds.
-# Public discussion is director-led: a neutral moderator model picks who speaks next each turn
-# and ends it when the conversation is spent.
+# Public discussion: botc.TownSquare decides whose turn it is, and any seat may pass.
 #
 # A model failure on one seat is surfaced and that seat skipped, never masked: one flaky model
 # must not abort the whole table.
@@ -1059,127 +1076,6 @@ async def _run_private_phase(game: "botc.BotcGame", rounds: int, turn: int) -> N
         STATE["ai_busy"] = False
 
 
-# ---- Director-led public discussion ------------------------------------------------------
-# Instead of round-robin, a neutral moderator model picks who speaks next each turn from the
-# public transcript, so the floor goes to whoever was just named/accused/challenged rather than
-# to the next seat in line.  The director also decides when the discussion is over (no wall clock).
-# It sees ONLY public state — never a grimoire — and is fed how long each living seat has been
-# silent, so overdue seats get pulled in.  A never-spoken backstop guarantees no living seat is
-# left voiceless before the phase closes, and a hard turn cap bounds a runaway.
-_DIRECTOR_ALIAS = model_registry.MODERATOR_ALIAS   # chair — never a seat, so it can be told the whole truth
-_DIRECTOR_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "next_seat": {"type": ["integer", "null"],
-                      "description": "1-based seat number of the living player to speak next, or null to end the discussion"},
-        "reason": {"type": "string"},
-    },
-    # Every property must be listed: Meta's structured outputs reject a schema with an
-    # optional key outright (400), which would end every discussion on its first pick.
-    "required": ["next_seat", "reason"],
-    "additionalProperties": False,
-}
-
-
-async def _director_pick(game: "botc.BotcGame", speakers: List[int], spoken: Dict[int, int],
-                         last_idx: Dict[int, Any], turn_no: int, hard_cap: int):
-    """Ask the moderator who speaks next.  Returns a 0-based seat (living or dead: ghosts talk
-    too), or None to END.  An invalid/hallucinated pick falls back to the most-overdue living
-    seat (never ends on a glitch); only an explicit null ends the phase."""
-    living = [s for s in speakers if game.player(s).alive]
-
-    def status(s: int) -> str:
-        n = spoken.get(s, 0)
-        ghost = "" if game.player(s).alive else "DEAD (a ghost: may speak, never overdue) — "
-        if n == 0:
-            return ghost + ("has not spoken yet this discussion" if ghost
-                            else "has NOT spoken yet this discussion — OVERDUE")
-        li = last_idx.get(s)
-        gap = turn_no - li if li is not None else turn_no
-        return ghost + f"spoken {n}x, last spoke {gap} turn{'' if gap == 1 else 's'} ago"
-    roster = "\n".join(f"Seat {s + 1} {game.player(s).name} — {status(s)}" for s in sorted(speakers))
-    tail = game.state.public_log[-24:]
-    transcript = "\n".join(f"{e.get('speaker_name', '?')}: {e.get('text', '')}" for e in tail) \
-        or "(nothing said yet — pick who opens the discussion)"
-    # Most-overdue living seat: never-spoken first, then the largest silence gap, then lowest seat.
-    def overdue_key(s: int):
-        li = last_idx.get(s)
-        gap = (turn_no + 1) if li is None else (turn_no - li)
-        return (0 if spoken.get(s, 0) == 0 else 1, -gap, s)
-    fallback = sorted(living or speakers, key=overdue_key)[0]
-
-    # FULL GRIMOIRE for the moderator.  It is not a seat and never speaks publicly — it only
-    # returns a seat number — so knowing the truth cannot leak to the players, and it lets the
-    # chair direct real drama: hand the accused demon its right of reply, or give the floor to
-    # the townsfolk actually holding the information the table needs.
-    def _role(cid: str) -> str:
-        c = botc.CHARACTERS.get(cid)
-        return c.name if c else (cid or "?")
-
-    grim = "\n".join(
-        f"Seat {p.player_id + 1} {p.name}: {_role(p.character)} ({p.team}, {p.alignment})"
-        + (f" [believes it is the {_role(p.believed_character)}]" if p.character != p.believed_character else "")
-        + (" — ALIVE" if p.alive else " — DEAD")
-        for p in game.state.players
-    )
-    g = game.state.grimoire
-    deaths = ", ".join(f"{d['name']} ({d.get('cause', '?')})" for d in game.state.deaths_history) or "none yet"
-    execs = ", ".join(f"{e['name']} d{e.get('day_number', '?')}" for e in game.state.executions_history) or "none yet"
-    noms = ", ".join(f"{game.player(n['nominator']).name}→{game.player(n['nominee']).name}"
-                     for n in game.state.nominations_today
-                     if isinstance(n, dict) and 'nominator' in n and 'nominee' in n) or "none today"
-    truth = (
-        f"THE GRIMOIRE (ground truth — yours alone):\n{grim}\n"
-        f"Demon seat: {(g.demon_seat + 1) if g.demon_seat is not None else '?'}; "
-        f"minion seats: {[s + 1 for s in g.minion_seats] or 'none'}; "
-        f"demon bluffs: {g.demon_bluffs or 'not set'}.\n"
-        f"Deaths so far: {deaths}. Executions: {execs}. Nominations today: {noms}.\n"
-        f"Day {game.state.day_number}, night {game.state.night_number}."
-    )
-
-    system = (
-        "You are the MODERATOR (chair) of the public day-phase discussion in a game of Blood on the "
-        "Clocktower: Trouble Brewing. Like the Storyteller you can see the ENTIRE GRIMOIRE — every "
-        "player's true character, team and alignment, the Demon, the Minions and the bluffs.\n"
-        "You never speak to the table and never reveal anything: your ONLY output is which LIVING "
-        "player speaks next, or null to end. Because nothing you know can leak, use it to run the most "
-        "compelling and fair conversation possible.\n"
-        "Pick who speaks next to keep the conversation natural and moving. A player just named or "
-        "accused gets ONE reply; then move on rather than letting two players trade blows. Favour "
-        "players with something new to add: a fresh read, a theory about the setup, a reaction to a "
-        "new claim. Do NOT prioritise getting anyone to reveal their role, and don't keep calling on "
-        "someone who has declined to share. Dead players (ghosts) may speak too: call on them when "
-        "they have something to add, especially what they learned, but they are never overdue. Do "
-        "NOT go around in seat order.\n"
-        "Use the truth for PACING, not to help either side win — you are not on a team. Let evil have "
-        "its chance to answer an accusation, and let good press a real lead. Never steer the town to the "
-        "correct answer by only calling on players who happen to be right.\n"
-        "Fairness: any living player marked OVERDUE should get a turn before you end — never let a "
-        "living player go a whole day without a voice.\n"
-        "Keep public discussion SHORT: the day's real argument happens in the nominations that "
-        "follow. End it (next_seat = null) as soon as the talk starts repeating, circles back to "
-        "demanding claims, or the table seems ready to nominate, once the overdue living players "
-        "have had their turn."
-    )
-    user = (
-        f"{truth}\n\n"
-        f"Players (living and dead) and how overdue each is to speak:\n{roster}\n\n"
-        f"Recent discussion (oldest first, newest last):\n{transcript}\n\n"
-        f"This is turn {turn_no + 1} of at most {hard_cap}. Choose the LIVING seat number to speak next, "
-        f'or null to end. Return JSON: {{"next_seat": <seat number or null>, "reason": "<short>"}}.'
-    )
-    r = await avalon.call_model_json(_DIRECTOR_ALIAS, system, user,
-                                     json_schema=_DIRECTOR_SCHEMA, max_tokens=900, temperature=0.4)
-    val = r.get("next_seat", None)
-    if val is None:
-        return None                          # explicit end
-    try:
-        seat0 = int(val) - 1
-    except Exception:
-        return fallback                      # unparseable pick — keep going, don't end
-    return seat0 if seat0 in speakers else fallback
-
-
 async def _run_dawn_words(game: "botc.BotcGame", seats: List[int]) -> None:
     """Dawn: each player found dead this morning delivers one public dying declaration.
     Runs before talks/discussion.  A ghost still has a voice in Blood on the Clocktower, so
@@ -1229,16 +1125,7 @@ async def _run_dawn_words(game: "botc.BotcGame", seats: List[int]) -> None:
 # simply stops asking.  Turn-selection state lives here between requests.
 # --------------------------------------------------------------------------
 def _disc_fresh(game: "botc.BotcGame") -> Dict[str, Any]:
-    living0 = game.living_ids()
-    everyone = [p.player_id for p in game.state.players]
-    dead = len(everyone) - len(living0)
-    return {"spoken": {s: 0 for s in everyone},
-            "last_idx": {s: None for s in everyone},   # turn a seat last spoke; None = never
-            # Short on purpose: real tables talk mostly in private and argue in the nominations.
-            # About 1.5 turns per living seat plus a few for the dead; a backstop, and the
-            # moderator usually ends sooner. (It was 3 per seat, and both test runs hit it.)
-            "hard_cap": max(8, (3 * len(living0) + 1) // 2 + dead // 2),
-            "turn": 0}
+    return {"square": botc.TownSquare([p.player_id for p in game.state.players], game.rng), "turn": 0}
 
 
 def _start_phase(coro) -> JSONResponse:
@@ -1286,44 +1173,16 @@ async def st_ai_discussion_start() -> JSONResponse:
     d = _disc_fresh(game)
     STATE["disc"] = d
     emit("phase_start", phase="discussion")
-    return JSONResponse({"ok": True, "cap": d["hard_cap"]})
-
-
-# The moderator's pick runs before every speech, and on a reasoning model that is seconds of
-# dead air. So as soon as a line is written, the NEXT pick starts in the background, with
-# that line already in the transcript. The client then plays the line's voice clip (8-15 s)
-# before asking for the next turn, by which time the pick (~4 s) is usually done. The pick
-# is only used if nothing changed meanwhile: an ST override, a new public line (a nomination
-# during a pause, an ST announcement) or a death discards it and the moderator picks fresh.
-def _launch_prefetch(game: "botc.BotcGame", d: Dict[str, Any]) -> None:
-    living = game.living_ids()
-    if not living or d["turn"] >= d["hard_cap"]:
-        return
-    speakers = [p.player_id for p in game.state.players]
-    task = asyncio.create_task(_director_pick(game, speakers, dict(d["spoken"]), dict(d["last_idx"]),
-                                              d["turn"], d["hard_cap"]))
-    # A discarded pick may fail or be cancelled; never leave its exception unretrieved.
-    task.add_done_callback(lambda t: t.cancelled() or t.exception())
-    d["prefetch"] = {"task": task, "log_len": len(game.state.public_log), "living": tuple(living)}
-
-
-def _drop_prefetch(d: Any) -> None:
-    pf = d.pop("prefetch", None) if isinstance(d, dict) else None
-    if pf and not pf["task"].done():
-        pf["task"].cancel()
+    return JSONResponse({"ok": True})
 
 
 @app.post("/st/ai/discussion/next")
 async def st_ai_discussion_next(req: Request) -> JSONResponse:
-    """Run EXACTLY ONE discussion turn: the moderator picks who speaks, that seat speaks.
+    """Run EXACTLY ONE discussion turn: the next seat speaks or passes.
 
-    ``{"seat": N}`` in the body is a STORYTELLER OVERRIDE — that living seat gets the floor
-    and the moderator is not consulted for this turn (its bookkeeping still updates, so its
-    later picks account for the override).
-
-    Returns ``done`` when the discussion is over (moderator called it, everyone has had a
-    voice, nobody's left alive, or the turn cap hit).  One request = one speech, so the
-    caller controls pacing — it can wait for the voice clip to finish before asking again."""
+    ``{"seat": N}`` in the body is a STORYTELLER OVERRIDE: that seat gets the floor, and it counts
+    as its turn this round. Returns ``done`` when the discussion is over. One request = one turn,
+    so the caller controls pacing: it can wait for the voice clip to finish before asking again."""
     try:
         body = await req.json()
     except Exception:
@@ -1334,78 +1193,44 @@ async def st_ai_discussion_next(req: Request) -> JSONResponse:
         return JSONResponse({"error": "no editable game — call /st/new first"}, status_code=400)
     if not d:
         return JSONResponse({"error": "no discussion open — call /st/ai/discussion/start"}, status_code=409)
-
-    living = game.living_ids()
-    speakers = [p.player_id for p in game.state.players]   # the dead talk too (ghosts)
-    if not living:
+    if not game.living_ids():
         return JSONResponse({"ok": True, "done": True, "reason": "no living players"})
-    if d["turn"] >= d["hard_cap"]:
-        emit("phase_note", text="discussion reached its turn cap")
-        return JSONResponse({"ok": True, "done": True, "reason": "turn cap"})
-    for s in speakers:                                # keep trackers in step with the table
-        d["spoken"].setdefault(s, 0); d["last_idx"].setdefault(s, None)
 
+    square = d["square"]
+    speakers = [p.player_id for p in game.state.players]   # the dead talk too (ghosts)
     seat = None
     try:
         override = body.get("seat")
         if override is not None and int(override) in speakers:
             seat = int(override)
+            square.give_floor(seat)
     except Exception:
         seat = None
-    pf = d.pop("prefetch", None)
-    if seat is not None and pf and not pf["task"].done():
-        pf["task"].cancel()                           # the ST chose; the prefetched pick is moot
     if seat is None:
-        fresh = (pf is not None and pf["log_len"] == len(game.state.public_log)
-                 and pf["living"] == tuple(living))
-        if pf and not fresh and not pf["task"].done():
-            pf["task"].cancel()
-        try:
-            seat = await asyncio.wait_for(
-                pf["task"] if fresh else
-                _director_pick(game, speakers, d["spoken"], d["last_idx"], d["turn"], d["hard_cap"]),
-                _TALK_CALL_TIMEOUT)
-        except Exception as exc:   # a real moderator failure (after JSON retries) — surface and stop
-            LOGGER.exception("discussion director failed")
-            emit("ai_error", where="discussion moderator", seat=-1, message=f"{type(exc).__name__}: {exc}")
-            return JSONResponse({"ok": True, "done": True, "reason": "moderator failed"})
-
+        seat = square.next_seat()
     if seat is None:
-        # Moderator wants to end: first make sure nobody living was left voiceless.
-        unspoken = sorted((s for s in living if d["spoken"].get(s, 0) == 0),
-                          key=lambda s: (d["last_idx"].get(s) is not None, s))
-        if not unspoken:
-            return JSONResponse({"ok": True, "done": True, "reason": "moderator ended it"})
-        seat = unspoken[0]
-        emit("phase_note",
-             text=f"{game.player(seat).name} hasn't spoken yet — giving them the floor before the day closes")
+        return JSONResponse({"ok": True, "done": True, "reason": "everyone has had their turns"})
 
+    turn = {"seat": seat, "round": square.round_no, "rounds": square.rounds}
+    d["turn"] += 1
     try:
-        alias, system, user = _AI_DAY.speak_prompt(game, seat, progress=(d["turn"] + 1, d["hard_cap"]))
-        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=1800, temperature=0.6)
+        alias, system, user = _AI_DAY.speak_prompt(game, seat, progress=(square.round_no, square.rounds))
+        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=1800, temperature=0.6, may_pass=True)
     except Exception as exc:
         LOGGER.exception("discussion speak failed seat=%s", seat)
         emit("ai_error", where="discussion", seat=seat, message=f"{type(exc).__name__}: {exc}")
-        # Count the turn so a broken seat can't be re-picked forever.
-        d["spoken"][seat] = d["spoken"].get(seat, 0) + 1
-        d["last_idx"][seat] = d["turn"]; d["turn"] += 1
-        return JSONResponse({"ok": True, "done": False, "seat": seat, "text": "", "error": str(exc)})
+        return JSONResponse({"ok": True, "done": False, "text": "", "error": str(exc), "turn": d["turn"], **turn})
 
     if text:
         game.append_public(seat, text, "speak")   # game state; the line rendered via the stream
-    d["spoken"][seat] = d["spoken"].get(seat, 0) + 1
-    d["last_idx"][seat] = d["turn"]; d["turn"] += 1
-    if STATE.get("disc") is d:                    # still the live discussion (not ended mid-line)
-        _launch_prefetch(game, d)                 # pick the next speaker while this one's voice plays
-    return JSONResponse({"ok": True, "done": False, "seat": seat, "text": text,
-                         "turn": d["turn"], "cap": d["hard_cap"]})
+        square.heard(seat, text, {p.player_id: p.name for p in game.state.players if p.alive})
+    return JSONResponse({"ok": True, "done": False, "text": text, "passed": not text, "turn": d["turn"], **turn})
 
 
 @app.post("/st/ai/discussion/end")
 async def st_ai_discussion_end() -> JSONResponse:
     """Close the discussion (the ST stopped it, or /next reported done)."""
     open_ = STATE.get("disc") is not None
-    _drop_prefetch(STATE.get("disc"))
     STATE["disc"] = None
     if open_:
         emit("phase_done", phase="discussion", cancelled=False)
@@ -4005,8 +3830,8 @@ function renderDayFlow(){
   if(disc.active){
     const st = disc.pickArmed ? 'Click a seat to give them the floor'
              : disc.nomHold ? 'Paused for the nomination'
-             : disc.paused ? (disc.busy?'Pausing — letting them finish…':'Paused') : 'Discussion — speaking in turn';
-    dayflowEl.innerHTML=`<span class="df-run">${esc(st)}${disc.turn?' &middot; turn '+disc.turn:''}</span>`
+             : disc.paused ? (disc.busy?'Pausing — letting them finish…':'Paused') : (disc.round?`Discussion — round ${disc.round} of ${disc.rounds}`:'Discussion');
+    dayflowEl.innerHTML=`<span class="df-run">${esc(st)}</span>`
       +`<button class="df-btn" data-df="pick">${disc.pickArmed?'Cancel pick':'Pick speaker'}</button>`
       +`<button class="df-btn" data-df="${disc.paused?'resume':'pause'}">${disc.paused?'Resume':'Pause'}</button>`
       +`<button class="df-btn stop" data-df="discend">End</button>`;
@@ -4025,7 +3850,7 @@ function renderDayFlow(){
 // The server no longer loops. This pulls a single turn, waits for that seat to finish
 // speaking out loud, then pulls the next. Pause gates the NEXT request only — the seat
 // currently talking always finishes their sentence.
-const disc={active:false, paused:false, busy:false, turn:0, nomHold:false,
+const disc={active:false, paused:false, busy:false, turn:0, round:0, rounds:0, nomHold:false,
             pickArmed:false, override:null};   // ST override: armed by 'Pick speaker', consumed next turn
 async function discStart(){
   try{
@@ -4033,7 +3858,7 @@ async function discStart(){
     const d=await r.json();
     if(!r.ok){ statusEl.textContent='discussion: '+(d.error||r.status); return; }
   }catch(e){ statusEl.textContent='discussion: '+e; return; }
-  disc.active=true; disc.paused=false; disc.turn=0; renderDayFlow(); discPump();
+  disc.active=true; disc.paused=false; disc.turn=0; disc.round=0; renderDayFlow(); discPump();
 }
 async function discPump(){
   if(!disc.active || disc.paused || disc.busy) return;
@@ -4045,8 +3870,8 @@ async function discPump(){
     const d=await r.json();
     if(!r.ok){ statusEl.textContent='discussion: '+(d.error||r.status); disc.busy=false; discEnd(); return; }
     if(d.done){ disc.busy=false; discEnd(); return; }
-    disc.turn=d.turn||disc.turn+1; renderDayFlow();
-    await ttsSettle();          // hold the floor until this seat has finished speaking
+    disc.turn=d.turn||disc.turn+1; disc.round=d.round; disc.rounds=d.rounds; renderDayFlow();
+    if(!d.passed) await ttsSettle();   // hold the floor until this seat has finished speaking
   }catch(e){ statusEl.textContent='discussion: '+e; disc.busy=false; discEnd(); return; }
   disc.busy=false;
   if(disc.active && !disc.paused) discPump(); else renderDayFlow();
@@ -4350,7 +4175,7 @@ document.addEventListener('click',e=>{ if(menuEl && !menuEl.contains(e.target)) 
 circleEl.addEventListener('click',e=>{
   const rm=e.target.closest('[data-rm]'); if(rm){ removeReminderAt(+rm.dataset.rm); return; }
   const seatEl=e.target.closest('[data-seat]'); if(!seatEl) return; const s=+seatEl.dataset.seat;
-  // ST override armed: this click hands the floor to that seat instead of the moderator's pick.
+  // ST override armed: this click hands the floor to that seat ahead of the queue.
   if(disc.active && disc.pickArmed){
     if(seats[s] && seats[s].alive!==false){
       disc.pickArmed=false; disc.override=s;
@@ -4607,10 +4432,10 @@ function handle(evt){
     case 'phase_start': {
       aiPhase.running=true;
       const lbl = evt.phase==='private_talks' ? 'Whispers'
-                : evt.phase==='dawn' ? 'Dawn — final words' : 'Public discussion — moderated';
+                : evt.phase==='dawn' ? 'Dawn — final words' : 'Public discussion';
       aiPhase.label=lbl;
       add('phase', evt.phase==='private_talks' ? `&#128274; Whispers begin (Day ${evt.day})`
-                 : evt.phase==='dawn' ? `&#128128; Dawn — the dead speak their final words` : `&#128172; Public discussion begins (moderated)`);
+                 : evt.phase==='dawn' ? `&#128128; Dawn — the dead speak their final words` : `&#128172; Public discussion begins`);
       renderDayFlow(); break; }
     case 'phase_done': {
       aiPhase.running=false; clearThinking();   // belt-and-suspenders: drop any stray thinking state

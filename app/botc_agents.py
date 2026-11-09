@@ -15,6 +15,7 @@ is exactly what the identity scaffolding in ``build_observation`` exposes.
 from __future__ import annotations
 
 import json
+import re
 import os
 from typing import Any, Dict, List
 
@@ -75,7 +76,8 @@ def _script_sheet() -> str:
 TABLE_NORMS = (
     "\n\nHOW EXPERIENCED PLAYERS PLAY (the table's norms):\n"
     "- Most real talk happens in private chats: soft claims, trading roles with someone you trust, "
-    "a small circle of trust. Public talk is shorter.\n"
+    "a small circle of trust. Public talk is shorter, and nobody announces their role to the whole "
+    "town early on; that would be strange.\n"
     "- Claiming is about timing and role. Low-risk roles (many Outsiders) often claim early so the "
     "table can count Outsiders. Info roles usually share privately first: announcing a result early "
     "lets evil fit its claims and kills around it. Soft claims can be partial (\"I'm an Outsider\", "
@@ -174,6 +176,22 @@ def _seat_in(v: Any) -> Any:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
     return int(v) - 1
+
+
+SILENT_WORD = "PASS"     # what a seat replies to stay quiet on its town-square turn
+
+
+def _letters(text: Any) -> str:
+    return re.sub(r"[^a-z]", "", str(text or "").lower())
+
+
+def could_be_silent(text: Any) -> bool:
+    """While a reply streams in: could it still turn out to be a pass?"""
+    return SILENT_WORD.lower().startswith(_letters(text))
+
+
+def is_silent(text: Any) -> bool:
+    return _letters(text) in ("", SILENT_WORD.lower())
 
 
 def _menu(game: "botc.BotcGame", ids: List[int]) -> str:
@@ -477,24 +495,29 @@ class LLMDayAgent(botc.DayAgent):
                      ask: str = ""):
         """(alias, system, user) for a PLAIN-TEXT public statement — used by the streaming
         path.  Same context as the JSON `speak` branch, but asks for the statement directly.
-        ``progress`` = (turn, cap) of the moderated discussion: early turns react and theorise,
-        late turns move toward who to nominate, so the talk heads somewhere instead of circling.
+        ``progress`` = (round, rounds) of the town-square discussion, where a seat may pass.
         ``ask`` replaces the instruction for a specific moment (final words, a nomination speech)."""
         p = game.player(player_id)
         if ask:
             return p.model_alias, _seat_system(game, player_id), _seat_turn(game, player_id, ask)
         if progress:
-            turn, cap = progress
-            stage = (f"(Public turn {turn} of about {cap}.) "
-                     + ("It's early in the day: react to what's been said, give a read, or float a "
-                        "theory about the setup." if turn <= max(2, cap // 2) else
-                        "The day is getting on: if the Storyteller has announced that nominations "
-                        "are open, you may nominate now (\"I nominate <name>\"); if not, say who "
-                        "you'd want to nominate once they open, and why. Or argue for holding off."))
-        else:
-            stage = ("React to what's been said, give a read, or float a theory about the setup; or, "
-                     "if the day is getting on, say who you'd want to nominate (or nominate them, if "
-                     "the Storyteller has announced nominations are open).")
+            round_no, rounds = progress
+            user = (
+                f"It's your turn in the town square (round {round_no} of {rounds}; everyone gets a turn each "
+                "round). The whole town hears this, so it's not the place to claim your role or share your "
+                "results; those go in whispers, unless the day count has forced everyone to claim. You don't "
+                "have to speak: at a real table most people are quiet most of the time. If you'd only repeat "
+                "or agree with what's been said, pass. Worth saying aloud: a read, a reaction, a question, a "
+                "theory about the setup, or an answer if someone just named you. If the Storyteller has "
+                "announced that nominations are open, you may nominate (\"I nominate <name>\"). If you speak, "
+                "1-2 short sentences the way you would at a real table; a fragment or a joke is fine. Reply "
+                "with just what you say out loud: no quotes, no JSON, no stage directions. To stay quiet, "
+                f"reply with exactly: {SILENT_WORD}"
+            )
+            return p.model_alias, _seat_system(game, player_id), _seat_turn(game, player_id, user)
+        stage = ("React to what's been said, give a read, or float a theory about the setup; or, "
+                 "if the day is getting on, say who you'd want to nominate (or nominate them, if "
+                 "the Storyteller has announced nominations are open).")
         user = (
             f"It's your turn to talk in the town square. {stage} Say it the way you would at a real "
             "table: 1-2 short sentences; a fragment or a joke is fine. Reply with just what you say "

@@ -183,10 +183,7 @@ RAINBOW_IDENTITIES: Dict[str, Dict[str, str]] = {
 }
 RAINBOW_AGENT_NAMES = set(RAINBOW_IDENTITIES)
 RAINBOW_MODEL_BY_ALIAS = {a: RAINBOW_MODEL for a in RAINBOW_IDENTITIES}
-# The discussion moderator runs on the same shared model as the colour seats, so switching
-# BOTC_RAINBOW_MODEL switches the whole table. It shares their routing and safeguards.
-MODERATOR_ALIAS = "Moderator"
-SHARED_MODEL_ALIASES = RAINBOW_AGENT_NAMES | {MODERATOR_ALIAS}
+SHARED_MODEL_ALIASES = set(RAINBOW_AGENT_NAMES)
 SHARED_MODEL_BY_ALIAS = {a: RAINBOW_MODEL for a in SHARED_MODEL_ALIASES}
 
 

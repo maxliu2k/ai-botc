@@ -16,6 +16,7 @@ from app.botc import (
     BotcGame,
     ScriptedDayAgent,
     ScriptedNightAgent,
+    TownSquare,
     open_day,
     public_summary,
     resolve_execution,
@@ -774,6 +775,85 @@ def test_llm_whisper_turns_board_seats_into_engine_seats() -> None:
     r = asyncio.run(Agent().act(game, 0, {"kind": "whisper", "round": 2, "rounds": 6}))
     assert r == {"to": [2, 3], "text": "psst"}
     assert "round 2 of 6" in captured["user"] and captured["schema"]["required"] == ["to", "text"]
+
+
+def _square(seats=4, rounds=2):
+    import random
+
+    return TownSquare(list(range(seats)), random.Random(7), rounds=rounds)
+
+
+def _drain(square):
+    out = []
+    while (s := square.next_seat()) is not None:
+        out.append(s)
+        square.spoke = True
+    return out
+
+
+def test_town_square_gives_everyone_a_turn_each_round() -> None:
+    order = _drain(_square())
+    assert len(order) == 8 and sorted(order[:4]) == [0, 1, 2, 3] and sorted(order[4:]) == [0, 1, 2, 3]
+
+
+def test_town_square_ends_after_a_round_of_silence() -> None:
+    square = _square()
+    assert [square.next_seat() is not None for _ in range(4)] == [True] * 4
+    assert square.next_seat() is None and square.round_no == 1
+
+
+def test_town_square_named_seat_replies_next() -> None:
+    square = _square()
+    first = square.next_seat()
+    a, b = square.queue[-1], square.queue[-2]
+    names = {a: "Red", b: "Blue"}
+    square.heard(first, "Blue flagged it, and Red's story is odd. red herring aside.", names)
+    assert square.next_seat() == b and square.next_seat() == a
+
+
+def test_town_square_named_seat_that_already_went_gets_one_reply_a_round() -> None:
+    square = _square()
+    first, second = square.next_seat(), square.next_seat()
+    names = {first: "Red", second: "Blue"}
+    square.heard(second, "Red, explain that.", names)
+    assert square.next_seat() == first
+    square.heard(first, "Blue, I already did.", names)
+    assert square.next_seat() == second
+    square.heard(second, "Red, no you didn't.", names)
+    assert square.queue and square.queue[0] != first     # Red's one reply this round is used
+
+
+def test_town_square_ignores_own_name_and_the_dead() -> None:
+    square = _square()
+    first = square.next_seat()
+    before = list(square.queue)
+    square.heard(first, "I am Red and Ghost was good.", {first: "Red"})   # Ghost isn't in the living names
+    assert square.queue == before
+
+
+def test_town_square_storyteller_pick_uses_that_seats_turn() -> None:
+    square = _square()
+    pick = square.queue[-1]
+    square.give_floor(pick)
+    assert pick not in square.queue and len(square.queue) == 3
+
+
+def test_a_pass_is_held_back_but_real_words_are_not() -> None:
+    from app.botc_agents import could_be_silent, is_silent
+
+    assert all(could_be_silent(t) for t in ("", "P", "PAS", "PASS", "(pass.)"))
+    assert not could_be_silent("Passing") and not could_be_silent("Red")
+    assert is_silent("PASS") and is_silent(" pass. ") and is_silent("")
+    assert not is_silent("Pass the salt") and not is_silent("Red is odd")
+
+
+def test_town_square_prompt_offers_a_pass_and_keeps_claims_private() -> None:
+    from app import botc_agents
+
+    game = _all_alive_game()
+    _, system, user = botc_agents.LLMDayAgent().speak_prompt(game, 0, progress=(2, 2))
+    assert "round 2 of 2" in user and "exactly: PASS" in user and "those go in whispers" in user
+    assert "nobody announces their role" in system
 
 
 def test_run_day_executes_voted_player() -> None:

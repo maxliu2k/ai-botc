@@ -27,6 +27,7 @@ import dataclasses
 import logging
 import math
 import random
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -1697,6 +1698,57 @@ async def run_whisper_round(game: BotcGame, agent: DayAgent, *, round_no: int = 
         if on_wave:
             await on_wave(wave)
         await asyncio.gather(*[one(s) for s in wave])
+
+
+# ---- the town square ------------------------------------------------------
+DISCUSSION_ROUNDS = 2
+
+
+class TownSquare:
+    """Whose turn it is in the public discussion.
+
+    Each round everyone, the dead too, gets a turn in shuffled order and may pass. A living seat
+    that was just named moves to the front, or gets one extra turn if it has already gone, at most
+    once a round so two seats can't trade blows all day. A round where nobody speaks ends it.
+    """
+
+    def __init__(self, seats: List[int], rng: random.Random, rounds: int = DISCUSSION_ROUNDS) -> None:
+        self.seats, self.rng, self.rounds = list(seats), rng, rounds
+        self.round_no = 0
+        self._deal()
+
+    def _deal(self) -> None:
+        self.round_no += 1
+        self.queue = list(self.seats)
+        self.rng.shuffle(self.queue)
+        self.jumped: set = set()
+        self.spoke = False
+
+    def next_seat(self) -> Optional[int]:
+        """The next seat to talk, or None when the discussion is over."""
+        if not self.queue:
+            if self.round_no >= self.rounds or not self.spoke:
+                return None
+            self._deal()
+        return self.queue.pop(0)
+
+    def give_floor(self, seat: int) -> None:
+        """The Storyteller handed this seat the floor: that was its turn this round."""
+        if seat in self.queue:
+            self.queue.remove(seat)
+
+    def heard(self, seat: int, text: str, living_names: Dict[int, str]) -> None:
+        """Record a spoken line. Anyone it names replies next, in the order they were named."""
+        self.spoke = True
+        named = []
+        for s, name in living_names.items():
+            m = re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text)
+            if m and s != seat and s not in self.jumped:
+                named.append((m.start(), s))
+        for _, s in sorted(named, reverse=True):
+            self.jumped.add(s)
+            self.give_floor(s)
+            self.queue.insert(0, s)
 
 
 # ---- slayer (public day ability) -----------------------------------------
