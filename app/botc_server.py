@@ -3173,17 +3173,17 @@ function clearBlock(){ blockSeat=null; blockVotes=0; }
 // Run is two beats: first every token turns over to its blank face, carrying a raised hand for
 // anyone voting, and only once that lands does the needle start round. Sweeping mid-flip would
 // re-render the tokens and kill the flip.
-// One staged speech of the nomination rite: the seat speaks to the given moment, and the next
-// stage waits until the words have been SAID (fetch resolves after the stream; ttsSettle holds
-// until the voice clip finishes). A failed call is logged and skipped — one flaky model must
-// not strand the whole nomination.
+// One staged speech of the nomination rite. It resolves once the line starts speaking, so the
+// next stage's model call runs while this one is heard. A failed call is logged and skipped:
+// one flaky model must not strand the whole nomination.
 async function nomSpeech(seat, ctx, label){
   statusEl.textContent=label;
+  const n0=ttsEnqueued;
   try{
     await fetch('/st/ai/speak',{method:'POST',headers:{'Content-Type':'application/json'},
                                 body:JSON.stringify({seat, context:ctx})});
   }catch(e){ console.warn('nomination speech failed', e); }
-  await ttsSettle();
+  await speechStarted(n0);
 }
 async function runVote(){
   if(!nomination || nomination.running || nomination.faced || nomination.prelude) return;
@@ -3202,9 +3202,11 @@ async function runVote(){
       `${aName} has nominated you for execution and the town is about to vote. This is your defense — answer the accusation.`,
       dName+' answers…');
     if(nomination!==nom || nomination.faced || nomination.running){ nom.prelude=false; return; }
-    nom.prelude=false; renderNomination();
-    await aiVotes();
+    await aiVotes();      // counted while the defence is being heard
+    await ttsSettle(0);   // the hands are shown only once the defence has been said
+    nom.prelude=false;
     if(!nomination || nomination.faced || nomination.running) return;   // closed/changed mid-call
+    renderNomination();
   }
   // runPhase spans the WHOLE run — click, flip, sweep — where `faced` alone can't: faced is equally
   // true during the opening flip and after the needle has stopped, so it can't tell a run in
@@ -3368,13 +3370,25 @@ function paintSeatStates(){
 }
 
 // ---- Streaming pure-text turns (chat / public speech / post-game) render token by token ----
-const streamState={};   // id -> {kind, seat, span, buf}
+const streamState={};   // id -> {kind, seat, span, buf, held}
+let replaying=false;     // true while old events are re-run on load: draw them, never speak them
+// A public line in the log. Without `text` it's an empty line for a stream to fill.
+function speakLine(seat, text){
+  const d=document.createElement('div'); d.className='line k-speak';
+  d.innerHTML=`<b>${esc(aliasOf(seats[seat]&&seats[seat].name))}</b>: <span class="stream-text${text==null?' streaming':''}"></span>`;
+  logEl.appendChild(d); const span=d.querySelector('.stream-text');
+  if(text!=null){ span.textContent=text; logEl.scrollTop=logEl.scrollHeight; }
+  return span;
+}
 function streamStart(evt){
   const id=evt.id, kind=evt.stream_kind, seat=evt.seat; let span=null;
+  if(kind==='speak' && ttsOn && !replaying){
+    // A voiced line is held back and shown when its voice starts (see ttsSpeak), so the board
+    // stays in step with what you hear while the next seats are already being written.
+    streamState[id]={kind, seat, span:null, buf:'', held:true}; return;
+  }
   if(kind==='speak'){
-    const d=document.createElement('div'); d.className='line k-speak';
-    d.innerHTML=`<b>${esc(aliasOf(seats[seat]&&seats[seat].name))}</b>: <span class="stream-text streaming"></span>`;
-    logEl.appendChild(d); span=d.querySelector('.stream-text');
+    span=speakLine(seat);
   } else if(kind==='postgame'){
     const d=document.createElement('div'); d.className='line k-postgame';
     d.innerHTML=`<span class="pg-who" style="color:${labelColorOf(seats[seat]&&seats[seat].name)}">${esc(aliasOf(evt.name))}</span> <span class="pg-role">was the ${esc(evt.role||'?')}</span>: <span class="stream-text streaming"></span>`;
@@ -3396,12 +3410,17 @@ function streamDelta(evt){
 }
 function streamEnd(evt){
   const st=streamState[evt.id], text=(evt.text||(st&&st.buf)||'').trim();
+  if(st&&st.held){
+    delete streamState[evt.id];
+    if(text) ttsSpeak(st.seat, text, ()=>speakLine(st.seat, text));
+    return;
+  }
   if(st&&st.span){ st.span.textContent=text; st.span.classList.remove('streaming'); }
   if(st){
     if(st.kind==='postgame'){ postgameComments[st.seat]=text; }
     else if(st.kind==='chat'){ chatStreamFinal(st.seat, text); }
     // Narrate LIVE spoken turns only (never backlog replay below) — the seat's own voice.
-    if(st.kind==='speak' || st.kind==='night' || st.kind==='postgame') ttsSpeak(st.seat, text);
+    if(!replaying && (st.kind==='speak' || st.kind==='night' || st.kind==='postgame')) ttsSpeak(st.seat, text);
     delete streamState[evt.id];
   } else if(evt.stream_kind==='postgame' && text){ showPostgame(evt.seat, text); }  // backlog with no live start
   else if(evt.stream_kind==='speak' && text){ renderSpeech({speaker_id:evt.seat, speaker_name:seats[evt.seat]&&seats[evt.seat].name, text, kind:'speak'}); }
@@ -3415,18 +3434,30 @@ function streamEnd(evt){
 // having turned it off) keeps it quiet, so a fresh browser starts with voices.
 let ttsOn=true; try{ ttsOn = localStorage.getItem('botc.tts')!=='0'; }catch(e){}
 const ttsQueue=[]; let ttsPlaying=false, ttsAudio=null, ttsSeat=null;   // ttsSeat = seat whose voice is playing
-function ttsSpeak(seat, text){
+let ttsEnqueued=0;   // lines ever queued, so a caller can tell when the line it asked for has arrived
+// Queue a line to be spoken. `show` (optional) draws it on the board; it runs when the voice
+// starts, or straight away if there's no voice. The clip is fetched now, so it's ready by then.
+function ttsSpeak(seat, text, show){
   // NOTE: deliberately no document.hidden check. This is narration you LISTEN to — dropping
   // lines because the tab wasn't foreground meant tabbing away silently lost whole speeches.
-  if(!ttsOn || !text) return;
-  const name = seats[seat] && seats[seat].name; if(!name) return;
-  ttsQueue.push({seat, name, text:text.slice(0,1200)});
-  while(ttsQueue.length>6) ttsQueue.shift();   // a burst shouldn't pile up minutes of audio
+  const name = seats[seat] && seats[seat].name;
+  if(!ttsOn || !text || !name){ if(show) show(); return; }
+  const item={seat, name, text:text.slice(0,1200), show};
+  item.clip=fetchClip(item);
+  ttsQueue.push(item); ttsEnqueued++;
   pumpTts();
+}
+async function fetchClip(item){   // never rejects: {blob} or {error}
+  try{
+    const r=await fetch('/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:item.name, text:item.text})});
+    if(!r.ok){ let msg=r.status; try{ msg=(await r.json()).error||msg; }catch(e){} return {error:msg}; }
+    return {blob:await r.blob()};
+  }catch(e){ return {error:String(e)}; }
 }
 async function pumpTts(){
   if(ttsPlaying || !ttsQueue.length || !ttsOn) return;
   const item=ttsQueue.shift(); ttsPlaying=true; let url=null, wd=0, finished=false;
+  if(item.show) item.show();   // the line appears as its voice starts
   // done() is idempotent and watchdogged: if the browser stalls a clip (audio-device hiccup,
   // throttled tab, a play() promise that simply never settles), the watchdog forces completion
   // so nothing waiting on ttsSettle — the discussion pump, the nomination rite — can deadlock.
@@ -3434,14 +3465,13 @@ async function pumpTts(){
                    if(url) URL.revokeObjectURL(url); ttsPlaying=false; ttsAudio=null;
                    ttsSeat=null; paintSeatStates(); pumpTts(); };
   try{
-    const r=await fetch('/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:item.name, text:item.text})});
-    if(!r.ok){
-      let msg=r.status; try{ msg=(await r.json()).error||msg; }catch(e){}
-      statusEl.textContent='voice: '+msg;      // a silent failure is indistinguishable from "off"
-      console.warn('TTS request failed:', msg);
+    const clip=await item.clip;
+    if(clip.error){
+      statusEl.textContent='voice: '+clip.error;      // a silent failure is indistinguishable from "off"
+      console.warn('TTS request failed:', clip.error);
       done(); return;
     }
-    const blob=await r.blob(); url=URL.createObjectURL(blob);
+    const blob=clip.blob; url=URL.createObjectURL(blob);
     const a=new Audio(url); ttsAudio=a; a.onended=done; a.onerror=done;
     a.playbackRate=1.0;    // natural speaking pace
     wd=setTimeout(done, Math.min(90, blob.size/16000 + 12)*1000);   // clip length (128kbps mp3) + margin
@@ -3457,18 +3487,27 @@ async function pumpTts(){
     });
   }catch(e){ statusEl.textContent='voice: '+e; console.warn('TTS error:', e); done(); }
 }
-function ttsStopAll(){ ttsQueue.length=0; if(ttsAudio){ try{ ttsAudio.pause(); }catch(e){} } ttsPlaying=false; ttsAudio=null; ttsSeat=null; paintSeatStates(); }
-// Resolve once the table is SILENT again. Used to pace public discussion: the next seat
-// doesn't get the floor until the current one has finished speaking out loud. The first
+function ttsStopAll(){ ttsQueue.splice(0).forEach(i=>{ if(i.show) i.show(); });   // still show what wasn't said
+  if(ttsAudio){ try{ ttsAudio.pause(); }catch(e){} } ttsPlaying=false; ttsAudio=null; ttsSeat=null; paintSeatStates(); }
+// Resolve once the table is SILENT again: everything queued has been said. The first
 // loop waits briefly for this turn's clip to be queued at all — the audio is enqueued by
 // the websocket stream_end, which can land just after the turn's HTTP response.
-async function ttsSettle(){
+async function ttsSettle(grace=1500){
   if(!ttsOn) return;                                   // narration off → pace by generation only
   const t0=Date.now();
-  while(Date.now()-t0 < 1500 && !ttsPlaying && !ttsQueue.length) await new Promise(r=>setTimeout(r,60));
+  while(Date.now()-t0 < grace && !ttsPlaying && !ttsQueue.length) await new Promise(r=>setTimeout(r,60));
   // Absolute cap: settle NEVER outlives the per-clip watchdogs by much. Waiting forever here
   // is how one stalled clip used to freeze the discussion pump and the nomination rite.
   while((ttsPlaying || ttsQueue.length) && Date.now()-t0 < 120000) await new Promise(r=>setTimeout(r,120));
+}
+// Resolve once the line requested after `n0` lines had been queued starts speaking (at once if
+// it was a pass or voices are off). The next model call starts then, so it's written while
+// this line is heard, but never runs more than one line ahead of the voices.
+async function speechStarted(n0){
+  if(!ttsOn) return;
+  const t0=Date.now();
+  while(ttsEnqueued<=n0 && Date.now()-t0 < 1500) await new Promise(r=>setTimeout(r,60));
+  while(ttsQueue.length && Date.now()-t0 < 120000) await new Promise(r=>setTimeout(r,120));
 }
 
 // ---- AI public speech: a line in the log AND a bubble over the speaker's token ----
@@ -3864,6 +3903,7 @@ async function discPump(){
   if(!disc.active || disc.paused || disc.busy) return;
   disc.busy=true;
   const ov=disc.override; disc.override=null;   // consumed exactly once, even if the call fails
+  const n0=ttsEnqueued;
   try{
     const r=await fetch('/st/ai/discussion/next',{method:'POST',headers:{'Content-Type':'application/json'},
                         body:JSON.stringify(ov!=null?{seat:ov}:{})});
@@ -3871,7 +3911,7 @@ async function discPump(){
     if(!r.ok){ statusEl.textContent='discussion: '+(d.error||r.status); disc.busy=false; discEnd(); return; }
     if(d.done){ disc.busy=false; discEnd(); return; }
     disc.turn=d.turn||disc.turn+1; disc.round=d.round; disc.rounds=d.rounds; renderDayFlow();
-    if(!d.passed) await ttsSettle();   // hold the floor until this seat has finished speaking
+    if(!d.passed) await speechStarted(n0);   // the next seat writes while this one is heard
   }catch(e){ statusEl.textContent='discussion: '+e; disc.busy=false; discEnd(); return; }
   disc.busy=false;
   if(disc.active && !disc.paused) discPump(); else renderDayFlow();
@@ -4023,7 +4063,7 @@ async function copyGrimoire(){
     ? `Grimoire copied — paste it to ${aliasOf(seats[spy].name)} (the Spy).`
     : 'Grimoire copied to the clipboard.';
 }
-function resumeGame(){ if(!pendingResume) return; startedThisSession=true; const ev=pendingResume; pendingResume=null; logEl.innerHTML=''; talkTurnLines=new Set(); ev.forEach(handle); renderHdrCtl(); }
+function resumeGame(){ if(!pendingResume) return; startedThisSession=true; const ev=pendingResume; pendingResume=null; logEl.innerHTML=''; talkTurnLines=new Set(); replaying=true; try{ ev.forEach(handle); }finally{ replaying=false; } renderHdrCtl(); }
 // Wipe back to the setup screen with no reveal (used by Abort and by the server's 'aborted' broadcast).
 function resetToSetup(){ resetGame(); pendingResume=null; logEl.innerHTML=''; clearThinking(); syncSetupSeats(); renderHdrCtl(); renderDayFlow(); }
 function abortGame(){
@@ -4361,7 +4401,7 @@ function handle(evt){
       // (startedThisSession), replay normally so the board re-syncs seamlessly.
       const events=evt.events||[];
       if(!startedThisSession && events.some(e=>e.kind==='setup')){ pendingResume=events; renderHdrCtl(); break; }
-      events.forEach(handle); break; }
+      replaying=true; try{ events.forEach(handle); }finally{ replaying=false; } break; }
     case 'setup': { grimoire=evt.grimoire; const tc=(grimoire&&grimoire.true_characters)||{}, bel=(grimoire&&grimoire.believed_characters)||{};
       const wasDealt=dealt;
       seats={}; (evt.seats||[]).forEach(s=>seats[s.seat]={name:s.name,character:tc[s.seat],believed:bel[s.seat]||tc[s.seat],alive:true,is_ghost:false,ghost_vote:true,alignment:(['minion','demon'].includes(teamOf(tc[s.seat]))?'evil':'good')});
