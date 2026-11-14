@@ -408,6 +408,7 @@ def _persist() -> None:
             "events": STATE["events"],
             "game": game.to_snapshot(),
             "chats": STATE.get("chats", {}),
+            "dawn_pending": sorted(STATE.get("dawn_pending", set())),
         })
         tmp = _SAVE_PATH.with_suffix(".tmp")
         tmp.write_text(blob, encoding="utf-8")
@@ -437,6 +438,7 @@ def _restore_from_disk() -> None:
         STATE["game"] = game
         STATE["events"] = list(snap.get("events", []))
         STATE["chats"] = {int(k): v for k, v in (snap.get("chats") or {}).items()}
+        STATE["dawn_pending"] = {int(s) for s in snap.get("dawn_pending") or []}
         LOGGER.info("restored autosaved game: %d events, %d seats",
                     len(STATE["events"]), len(game.state.players))
     except Exception:
@@ -520,6 +522,8 @@ async def _stream_text(seat: int, kind: str, alias: str, system: str, user: str,
     emit_transient("thinking", seat=seat, active=False)
     text = (text or "").strip()
     if not started[0]:
+        if not text:
+            raise RuntimeError("the model returned an empty reply")
         if botc_agents.is_silent(text):
             return ""
         begin()
@@ -620,9 +624,12 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
     st = game.state
     return {
         "grimoire": game.grimoire_view(),
-        "players": [{"seat": p.player_id, "name": p.name, "alive": p.alive,
-                     "is_ghost": p.is_ghost, "ghost_vote": p.ghost_vote_available,
-                     "alignment": p.alignment}
+        # A night death is held until dawn (see toggle_alive): dead on this board, alive to the seats.
+        "players": [{"seat": p.player_id, "name": p.name,
+                     "alive": p.alive and p.player_id not in STATE["dawn_pending"],
+                     "is_ghost": p.is_ghost or p.player_id in STATE["dawn_pending"],
+                     "ghost_vote": p.ghost_vote_available, "alignment": p.alignment,
+                     "dies_at_dawn": p.player_id in STATE["dawn_pending"]}
                     for p in st.players],
         "phase": st.current_phase, "day": st.day_number, "night": st.night_number,
         "in_play": game.characters_in_play(),
@@ -703,6 +710,14 @@ async def st_op(req: Request) -> JSONResponse:
             game.st_set_character(int(body["seat"]), body["cid"], believed=body.get("believed"))
         elif op == "toggle_alive":
             s = int(body["seat"]); was_alive = game.player(s).alive
+            pending = STATE["dawn_pending"]
+            if "NIGHT" in game.state.current_phase and (was_alive or s in pending):
+                # A night death is held until dawn. The seats keep seeing this player alive (in
+                # every prompt, and so in anything they say) until the day starts, so a misclick
+                # while giving out night info never reaches them. Clicking again undoes it.
+                pending.symmetric_difference_update({s})
+                _emit_st(game)
+                return JSONResponse({"ok": True})
             game.st_set_alive(s, not was_alive)
             # Record it so the seats know who died, when and how. A day
             # death of the seat on the block is the execution; any other day death (Slayer,
@@ -713,10 +728,6 @@ async def st_op(req: Request) -> JSONResponse:
                                   ("execution" if game.state.on_the_block == s else "day"))
             else:
                 game.st_unlog_death(s)
-            if was_alive and not game.player(s).alive and "NIGHT" in game.state.current_phase:
-                STATE["dawn_pending"].add(s)   # queue their dawn final words for when the day opens
-            elif not was_alive and game.player(s).alive:
-                STATE["dawn_pending"].discard(s)   # revived before dawn — no final words
         elif op == "toggle_ghost":
             s = int(body["seat"]); game.st_set_ghost_vote(s, not game.player(s).ghost_vote_available)
         elif op == "toggle_alignment":
@@ -741,6 +752,10 @@ async def st_op(req: Request) -> JSONResponse:
         elif op == "toggle_phase":
             stt = game.state
             if "NIGHT" in stt.current_phase:
+                for s in sorted(STATE["dawn_pending"]):   # the night's deaths land now, logged to the night
+                    if game.player(s).alive:
+                        game.st_set_alive(s, False)
+                        game.st_log_death(s, "night")
                 game.st_set_phase(botc.PHASE_DAY_DISCUSSION, day=stt.day_number + 1)
                 game.reset_for_new_day()   # fresh nominators/nominees/block for the AI to reason over
                 # Dawn: everyone who died in the night gives their final public words, before

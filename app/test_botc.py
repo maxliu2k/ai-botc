@@ -857,6 +857,10 @@ def test_town_square_prompt_offers_a_pass_and_allows_public_claims() -> None:
     assert "those go in whispers" not in user and "nobody announces their role" not in system
     assert "contributes no new information, just stay quiet" in user
     assert "win at all costs, not to be nice" in system
+    assert "Nobody has said anything in public yet today" in user
+    game.append_public(1, "Quiet night.", "speak")
+    _, _, user = botc_agents.LLMDayAgent().speak_prompt(game, 0, progress=(1, 2))
+    assert "Nobody has said anything in public yet today" not in user
 
 
 def test_run_day_executes_voted_player() -> None:

@@ -502,7 +502,11 @@ class LLMDayAgent(botc.DayAgent):
             return p.model_alias, _seat_system(game, player_id), _seat_turn(game, player_id, ask)
         if progress:
             round_no, rounds = progress
+            opening = not any(e.get("day") == game.state.day_number and e.get("speaker_id", -1) >= 0
+                              for e in game.state.public_log)
             user = (
+                ("Nobody has said anything in public yet today, so an opening read, theory or question "
+                 "is new information. " if opening else "") +
                 f"It's your turn in the town square (round {round_no} of {rounds}; everyone gets a turn each "
                 "round). The whole town hears this. You don't "
                 "have to speak: at a real table most people are quiet most of the time. If what you are going to say contributes no new information, just stay quiet. "
