@@ -409,6 +409,8 @@ def _persist() -> None:
             "game": game.to_snapshot(),
             "chats": STATE.get("chats", {}),
             "dawn_pending": sorted(STATE.get("dawn_pending", set())),
+            # This game's spend, so a server restart doesn't zero the cost panel.
+            "usage": {"text": avalon.usage_snapshot(), "tts": _TTS_USAGE},
         })
         tmp = _SAVE_PATH.with_suffix(".tmp")
         tmp.write_text(blob, encoding="utf-8")
@@ -439,6 +441,9 @@ def _restore_from_disk() -> None:
         STATE["events"] = list(snap.get("events", []))
         STATE["chats"] = {int(k): v for k, v in (snap.get("chats") or {}).items()}
         STATE["dawn_pending"] = {int(s) for s in snap.get("dawn_pending") or []}
+        usage = snap.get("usage") or {}
+        avalon.USAGE.clear(); avalon.USAGE.update({k: dict(v) for k, v in (usage.get("text") or {}).items()})
+        _TTS_USAGE.clear(); _TTS_USAGE.update({k: dict(v) for k, v in (usage.get("tts") or {}).items()})
         LOGGER.info("restored autosaved game: %d events, %d seats",
                     len(STATE["events"]), len(game.state.players))
     except Exception:
@@ -4310,7 +4315,12 @@ function startPhaseHold(){
   showHoldMeter('Hold to change phase');
   nHoldT=setTimeout(()=>{
     nHolding=false; nConsumed=true; phaseHoldEl.classList.remove('on');
-    if(dealt) op({op:'toggle_phase'});
+    if(!dealt) return;
+    // The Demon is shown 3 bluffs on Night 1; easy to forget, and without them it invents
+    // claims (and hands its Minions claims) that are often in play.
+    if(/NIGHT/.test(lastPhase.phase||'') && (lastPhase.night||0)<=1 && !bluffs.length &&
+       !confirm('No Demon bluffs are set. The Demon only sees them once you fill the 3 bluff slots on the board. Start the day anyway?')) return;
+    op({op:'toggle_phase'});
   }, 1000);
 }
 function cancelPhaseHold(){ clearTimeout(nHoldT); nHolding=false; if(phaseHoldEl) phaseHoldEl.classList.remove('on'); }
