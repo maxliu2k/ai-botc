@@ -4444,9 +4444,12 @@ function handle(evt){
       // Detect what changed for per-token animations, comparing before overwriting.
       (evt.players||[]).forEach(p=>{ const prev=seats[p.seat]||{}, nc=tc[p.seat], na=p.alignment;
         if(prev.alive===true && p.alive===false){ pendingAnim[p.seat]={type:'kill'};                       // died: flip + grey background reveals mid-flip
-          const night=/NIGHT/.test((lastPhase&&lastPhase.phase)||'');
-          add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> ${night?'died in the night':'was executed'}.`);
+          // A night click is only held for dawn (and can be undone), so it isn't logged here:
+          // the "Dawn: … died in the night." line announces it once it's real.
+          if(!p.dies_at_dawn) add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> was executed.`);
           if(p.seat===blockSeat){ pendingAnim[p.seat].blockOut=true; blockSeat=null; blockVotes=0; } }     // ...and if they were marked, the skull leaves on that same flip
+        else if(prev.dies_at_dawn && !p.dies_at_dawn && p.alive===false)                                  // a held night death has landed at dawn
+          add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> died in the night.`);
         else if(prev.alive===false && p.alive===true) pendingAnim[p.seat]={type:'revive'};                // revived: flip + grey background vanishes mid-flip
         else if(prev.character!=null && prev.alignment!=null && (prev.character!==nc || String(prev.alignment).toLowerCase()!==String(na||'').toLowerCase())){
           const pcid=prev.believed||prev.character, pa=(prev.alignment||'').toLowerCase(), psuf=pa==='evil'?'e':(pa==='good'?'g':null);
@@ -4456,7 +4459,7 @@ function handle(evt){
           pendingAnim[p.seat]={type:'change', oldCid:pcid, oldSuf:psuf, oldAlive:prev.alive!==false,
                                oldBorder:pa==='evil'?'#d43a2a':'#3f7fd6'};   // art + name + border all swap mid-flip
         }
-        seats[p.seat]=Object.assign(seats[p.seat]||{},{name:p.name,character:nc,believed:bel[p.seat]||nc,alive:p.alive,is_ghost:p.is_ghost,ghost_vote:p.ghost_vote,alignment:na});
+        seats[p.seat]=Object.assign(seats[p.seat]||{},{name:p.name,character:nc,believed:bel[p.seat]||nc,alive:p.alive,is_ghost:p.is_ghost,ghost_vote:p.ghost_vote,alignment:na,dies_at_dawn:!!p.dies_at_dawn});
         });
       reminderTokens=g.reminder_tokens||[];
       const nBluffs=g.demon_bluffs||[];   // spin any bluff that was just (re)selected
