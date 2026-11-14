@@ -609,8 +609,6 @@ class LLMDayAgent(botc.DayAgent):
         if kind == "vote":
             nominee = request.get("nominee")
             nominee_name = game.player(nominee).name if isinstance(nominee, int) else "?"
-            raised = request.get("yes_names") or []
-            after = request.get("still_to_vote") or []
             ctx = _seat_status(game, player_id)
             block = ctx["on_the_block"]
             need = max(ctx["execution_threshold"], (block["votes"] + 1) if block else 0)
@@ -619,10 +617,8 @@ class LLMDayAgent(botc.DayAgent):
                          f"and clears the block" if block else "") + ". ")
             user = (
                 f"A vote is underway to execute seat "
-                f"{_seat_out(nominee) if isinstance(nominee, int) else '?'} ({nominee_name}). Hands go "
-                f"up one at a time, clockwise from {nominee_name}'s left. "
-                f"Raised so far: {', '.join(raised) or 'nobody'} ({len(raised)}). "
-                f"Still to vote after you: {', '.join(after) or 'nobody, you are last'}. {stakes}"
+                f"{_seat_out(nominee) if isinstance(nominee, int) else '?'} ({nominee_name}). Everyone "
+                f"votes at once: you can't see anyone else's hand before you commit. {stakes}"
                 f"Raise your hand only if you would be content to see {nominee_name} die today; a "
                 f"failed vote is normal. Set \"vote\" true to raise your hand, false to abstain, with "
                 f"a brief \"statement\"."

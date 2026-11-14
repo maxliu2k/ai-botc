@@ -1844,31 +1844,31 @@ def tally_nomination(game: BotcGame, nominee: int, raw_votes: Dict[int, bool],
 
 async def _collect_votes(game: BotcGame, agent: DayAgent, nominee: int, *, on_public=None,
                          on_turn=None) -> Dict[int, bool]:
-    """Ask every eligible seat how it votes, ONE AT A TIME, clockwise from the nominee's left.
+    """Ask every eligible seat how it votes, all at once.
 
-    The real game's order: each seat sees whose hands are already up, so a vote can be pitched
-    to an exact count (tying the block, or stopping one short). ``on_turn(voter, active)``
-    brackets each call so a UI can show who is on the clock; it fires in a finally, so a seat
-    can't be left stuck 'thinking' when its call blows up.
+    Nobody sees another seat's vote before committing, and the whole vote takes as long as the
+    slowest call rather than the sum of them (a one-at-a-time clockwise count took ~40 s for 8
+    seats). ``on_turn(voter, active)`` brackets each call so a UI can show who is still deciding;
+    it fires in a finally, so a seat can't be left stuck 'thinking' when its call blows up.
+    The page still reveals the hands clockwise from the nominee's left (``game.voting_order``).
     """
     order = game.voting_order(nominee)
-    votes: Dict[int, bool] = {}
-    for i, voter in enumerate(order):
+
+    async def _one(voter: int) -> Tuple[int, bool]:
         obs = game.build_day_observation(voter)
         if on_turn:
             on_turn(voter, True)
         try:
-            resp = await agent.act(game, voter, {
-                "kind": "vote", "nominee": nominee, "votes_so_far": dict(votes),
-                "yes_so_far": sum(votes.values()),
-                "yes_names": [game.player(s).name for s, up in votes.items() if up],
-                "still_to_vote": [game.player(s).name for s in order[i + 1:]],
-                "observation": obs})
+            resp = await agent.act(game, voter, {"kind": "vote", "nominee": nominee,
+                                                 "votes_so_far": {}, "yes_so_far": 0,
+                                                 "observation": obs})
         finally:
             if on_turn:
                 on_turn(voter, False)
-        votes[voter] = bool((resp or {}).get("vote"))
-    return votes
+        return voter, bool((resp or {}).get("vote"))
+
+    results = await asyncio.gather(*(_one(v) for v in order))
+    return {voter: yes for voter, yes in results}
 
 
 # ---- virgin ---------------------------------------------------------------

@@ -949,8 +949,8 @@ async def st_ai_nominations_choose(req: Request) -> JSONResponse:
 async def st_ai_vote(req: Request) -> JSONResponse:
     """Collect every eligible seat's vote on the seat currently nominated.
 
-    Reuses the engine's ``_collect_votes`` (clockwise from the nominee's left,
-    each voter seeing the running tally), so the hands match a real vote.  This
+    Reuses the engine's ``_collect_votes``: every seat decides at once, blind to the
+    others; the page then reveals the hands clockwise from the nominee's left.  This
     does NOT tally or put anyone on the block — the ST reviews the raised hands
     and rules with the UI's Run/Mark, exactly as with hand-set votes."""
     game = STATE.get("game")

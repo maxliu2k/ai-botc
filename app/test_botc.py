@@ -1079,22 +1079,24 @@ def test_feed_is_private_and_append_only() -> None:
     assert BotcGame.from_snapshot(game.to_snapshot()).seat_log(1) == log
 
 
-def test_votes_go_clockwise_with_a_running_tally() -> None:
+def test_votes_are_simultaneous() -> None:
     from app import botc
 
     game = BotcGame(SEATS_10)
-    seen = []
+    in_flight, peak = [0], [0]
 
     class Voter(botc.DayAgent):
         async def act(self, g, seat, request):
-            seen.append((seat, list(request["yes_names"]), len(request["still_to_vote"])))
+            assert request["yes_so_far"] == 0, "nobody sees another hand before voting"
+            in_flight[0] += 1; peak[0] = max(peak[0], in_flight[0])
+            await asyncio.sleep(0.01)
+            in_flight[0] -= 1
             return {"vote": seat % 2 == 0}
 
     votes = asyncio.run(botc._collect_votes(game, Voter(), 3))
     order = game.voting_order(3)
-    assert [s for s, _, _ in seen] == order and order[0] == 4 and order[-1] == 3
-    assert seen[0][1] == [] and seen[0][2] == len(order) - 1
-    assert seen[2][1] == [game.player(4).name], "each voter sees the hands already up"
+    assert set(votes) == set(order) and order[0] == 4 and order[-1] == 3
+    assert peak[0] == len(order), "every seat decides at the same time"
     assert sum(votes.values()) == sum(1 for s in order if s % 2 == 0)
 
 
