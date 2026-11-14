@@ -134,7 +134,7 @@ RAINBOW_IDENTITIES: Dict[str, Dict[str, str]] = {
         "color": "#ef7f1a",
         "voice": "Jessica",
         "pronoun": "she",
-        "personality": "You are warm and funny. You build a small circle of trust in private, "
+        "personality": "You are sociable and funny. You build a small circle of trust in private, "
                        "you're generous with jokes, and you're slow to accuse anyone.",
     },
     "Yellow": {

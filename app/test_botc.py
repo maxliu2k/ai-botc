@@ -857,6 +857,7 @@ def test_town_square_prompt_offers_a_pass_and_allows_public_claims() -> None:
     assert "those go in whispers" not in user and "nobody announces their role" not in system
     assert "contributes no new information, just stay quiet" in user
     assert "win at all costs, not to be nice" in system
+    assert "no pet names" in system
 
 
 def test_run_day_executes_voted_player() -> None:
