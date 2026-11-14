@@ -596,14 +596,14 @@ class LLMDayAgent(botc.DayAgent):
             )
             data = await self._json(alias, system, _seat_turn(game, player_id, user), _NOMINATE_SCHEMA, max_tokens=900)
             t = data.get("target")
-            ti = int(t) if isinstance(t, (int, float)) else None
             statement = _clip(data.get("statement"), 400)
+            if t == -1:  # explicit pass — a real decision, not a mask
+                return {"target": None, "statement": statement}
+            ti = _seat_in(t)   # the menu is 1-based board seats; the engine is 0-based
             if ti in legal:
                 return {"target": ti, "statement": statement}
-            if ti == -1:  # explicit pass — a real decision, not a mask
-                return {"target": None, "statement": statement}
             raise botc.BotcAgentError(
-                f"{alias} nominate returned illegal target {t!r} (legal {legal!r} or -1 to pass)"
+                f"{alias} nominate returned illegal target {t!r} (legal {[_seat_out(s) for s in legal]!r} or -1 to pass)"
             )
 
         if kind == "vote":
@@ -635,13 +635,13 @@ class LLMDayAgent(botc.DayAgent):
             )
             data = await self._json(alias, system, _seat_turn(game, player_id, user), _SLAYER_SCHEMA, max_tokens=700)
             t = data.get("target")
-            ti = int(t) if isinstance(t, (int, float)) else None
+            if t == -1:  # explicit hold — a real decision, not a mask
+                return {"target": None}
+            ti = _seat_in(t)   # 1-based board seat -> engine seat
             if ti in living:
                 return {"target": ti}
-            if ti == -1:  # explicit hold — a real decision, not a mask
-                return {"target": None}
             raise botc.BotcAgentError(
-                f"{alias} slayer returned illegal target {t!r} (living {living!r} or -1 to hold)"
+                f"{alias} slayer returned illegal target {t!r} (living {[_seat_out(s) for s in living]!r} or -1 to hold)"
             )
 
         return {}

@@ -780,6 +780,25 @@ def test_llm_whisper_turns_board_seats_into_engine_seats() -> None:
     assert "contributes no new information, just stay quiet" in captured["user"]
 
 
+def test_llm_nomination_and_slayer_targets_are_board_seats() -> None:
+    from app import botc_agents
+
+    game = _all_alive_game()
+    replies = iter([{"target": 3, "statement": "why not"}, {"target": -1, "statement": ""},
+                    {"target": 8}, {"target": -1}])
+
+    class Agent(botc_agents.LLMDayAgent):
+        async def _json(self, alias, system, user, schema, *, max_tokens):
+            return next(replies)
+
+    a = Agent()
+    nominate = {"kind": "nominate", "legal_targets": list(range(len(game.state.players)))}
+    assert asyncio.run(a.act(game, 0, nominate))["target"] == 2      # board seat 3 -> engine seat 2
+    assert asyncio.run(a.act(game, 0, nominate))["target"] is None   # -1 is a pass
+    assert asyncio.run(a.act(game, 0, {"kind": "slayer"}))["target"] == 7
+    assert asyncio.run(a.act(game, 0, {"kind": "slayer"}))["target"] is None
+
+
 def _square(seats=4, rounds=2):
     import random
 

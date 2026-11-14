@@ -3968,20 +3968,21 @@ function renderDayFlow(){
 // then taken in shuffled order. A pick starts the usual rite (accusation, defence, vote) and the
 // pass waits for the Storyteller's Mark or Close. Anyone whose pick has been nominated by then
 // chooses again; that call starts as soon as the votes are in, so it's usually ready in time.
-const noms={active:false, busy:false, order:[], idx:0, picks:{}, redo:{}, taken:new Set(), nominators:new Set()};
+const noms={active:false, busy:false, order:[], idx:0, picks:{}, redo:{}, failed:new Set(), taken:new Set(), nominators:new Set()};
 const seatName=s=>aliasOf(seats[s]&&seats[s].name)||('seat '+(s+1));
 async function nomsChoose(list){
   const r=await fetch('/st/ai/nominations/choose',{method:'POST',headers:{'Content-Type':'application/json'},
                       body:JSON.stringify({seats:list, taken:[...noms.taken]})});
   const d=await r.json(); if(!r.ok) throw new Error(d.error||r.status);
   const errs=Object.entries(d.errors||{});
+  errs.forEach(([s])=>noms.failed.add(+s));   // a failed call is not a pass: asked again at their turn
   if(errs.length) statusEl.textContent='nomination call failed: '+errs.map(([s,m])=>`${seatName(+s)} (${m})`).join('; ');
   return d;
 }
 async function nomsStart(){
   if(noms.active || nomination) return;
   if(disc.active) await discEnd();
-  Object.assign(noms,{active:true, busy:true, order:[], idx:0, picks:{}, redo:{}, taken:new Set(), nominators:new Set()});
+  Object.assign(noms,{active:true, busy:true, order:[], idx:0, picks:{}, redo:{}, failed:new Set(), taken:new Set(), nominators:new Set()});
   renderDayFlow(); statusEl.textContent='Nominations: everyone is choosing…';
   try{
     await fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Nominations are open.'})});
@@ -4006,6 +4007,11 @@ async function nomsPump(){
       const s=noms.order[noms.idx];
       if(noms.nominators.has(s) || !(seats[s]&&seats[s].alive)){ noms.idx++; continue; }
       let pick = noms.redo[s] ? await noms.redo[s] : noms.picks[s];
+      if(noms.failed.delete(s)){   // their call failed: one more try, now
+        statusEl.textContent=`${seatName(s)} is asked again…`;
+        const d=await nomsChoose([s]); pick=(d.errors||{})[s] ? null : ((d.choices||{})[s]??null);
+        noms.failed.delete(s);
+      }
       if(pick!=null && noms.taken.has(pick)){   // their pick was nominated since: choose again
         statusEl.textContent=`${seatName(s)} chooses again…`;
         pick=((await nomsChoose([s])).choices||{})[s]??null;
