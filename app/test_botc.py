@@ -1072,6 +1072,7 @@ def test_feed_is_private_and_append_only() -> None:
     game.feed("Private talk between two others", to=[2, 3])
     game.append_public(-1, "Nominations are open.", "st")
     log = game.seat_log(1)
+    assert "Nominations are open." in log
     assert log.startswith(before), "a seat's log may only grow at its end, or the cache breaks"
     assert "you are the Chef" in log and "Private talk" not in log
     assert "you are the Chef" not in game.seat_log(0)

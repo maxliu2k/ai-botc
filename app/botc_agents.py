@@ -36,9 +36,10 @@ RULES = (
 # are said out loud) and everyone's pronouns — appended to RULES so every prompt (day,
 # night, talks, votes) carries them.
 PROCEDURE = (
-    "\n\nTABLE PROCEDURE: nominations happen only after the Storyteller announces that "
-    "nominations are open — NEVER nominate before that announcement. When they are open, "
-    "nominate by saying exactly: 'I nominate <name>.' Public one-shot abilities are used out "
+    "\n\nTABLE PROCEDURE: nominations happen only when the Storyteller calls for them. Then "
+    "each living player gets one chance to nominate someone (or pass), and each player can be "
+    "nominated only once a day. Never try to nominate during discussion: you'll be asked. "
+    "Public one-shot abilities are used out "
     "loud in the town square, never as hidden actions — the Slayer's shot is spoken: "
     "'I claim Slayer and shoot <name>.' The Storyteller hears it and resolves what happens."
 )
@@ -518,16 +519,15 @@ class LLMDayAgent(botc.DayAgent):
                 "round). The whole town hears this. You don't "
                 "have to speak: at a real table most people are quiet most of the time. If what you are going to say contributes no new information, just stay quiet. "
                 "Worth saying aloud: a claim if the timing is right, a read, a reaction, a question, a "
-                "theory about the setup, or an answer if someone just named you. If the Storyteller has "
-                "announced that nominations are open, you may nominate (\"I nominate <name>\"). If you speak, "
+                "theory about the setup, or an answer if someone just named you. If you speak, "
                 "1-2 short sentences the way you would at a real table; a fragment or a joke is fine. Reply "
                 "with just what you say out loud: no quotes, no JSON, no stage directions. To stay quiet, "
                 f"reply with exactly: {SILENT_WORD}"
             )
             return p.model_alias, _seat_system(game, player_id), _seat_turn(game, player_id, user)
         stage = ("React to what's been said, give a read, or float a theory about the setup; or, "
-                 "if the day is getting on, say who you'd want to nominate (or nominate them, if "
-                 "the Storyteller has announced nominations are open).")
+                 "if the day is getting on, say who you'd want to nominate when the Storyteller calls "
+                 "for nominations.")
         user = (
             f"It's your turn to talk in the town square. {stage} Say it the way you would at a real "
             "table: 1-2 short sentences; a fragment or a joke is fine. Reply with just what you say "
@@ -585,10 +585,14 @@ class LLMDayAgent(botc.DayAgent):
         if kind == "nominate":
             legal = [int(t) for t in (request.get("legal_targets") or [])]
             user = (
-                f"Nominate one living player for execution, or pass. "
-                f"Nominable (seat=name): {_menu(game, legal)}. "
-                f"Set \"target\" to a seat number to nominate, or -1 to pass, and give a short "
-                f"public \"statement\"."
+                "The Storyteller has called for nominations. This is your one chance today to "
+                "nominate someone for execution, or pass. If you nominate, you make your accusation "
+                "aloud next, they answer, and the town votes. Nominating someone to hear them defend "
+                "themselves is normal, and so is nominating yourself if your role is spent or "
+                "low-risk; failed votes are normal too. Count the days and who's on the block. "
+                f"Nominable (seat=name; each player can be nominated once a day): {_menu(game, legal)}. "
+                "Set \"target\" to a seat number to nominate, or -1 to pass, and \"statement\" to one "
+                "line on why."
             )
             data = await self._json(alias, system, _seat_turn(game, player_id, user), _NOMINATE_SCHEMA, max_tokens=900)
             t = data.get("target")

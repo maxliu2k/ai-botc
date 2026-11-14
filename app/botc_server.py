@@ -903,6 +903,48 @@ async def st_ai_nominate(req: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "seat": seat, "text": text})
 
 
+@app.post("/st/ai/nominations/choose")
+async def st_ai_nominations_choose(req: Request) -> JSONResponse:
+    """The nomination pass: each seat asked picks a nominee or passes, all at once.
+
+    With no ``seats``, everyone living who hasn't nominated today is asked, and ``order`` is
+    them shuffled: the order the Storyteller's page takes the picks in. ``taken`` adds
+    nominees the page knows about that aren't recorded yet (the nomination running now), so
+    a pick is never someone already nominated today. A failed call is reported, not passed."""
+    game = STATE.get("game")
+    if game is None:
+        return JSONResponse({"error": "no editable game — call /st/new first"}, status_code=400)
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    st = game.state
+    living = game.living_ids()
+    taken = set(st.nominees_used) | {int(t) for t in body.get("taken") or []}
+    if body.get("seats") is None:
+        seats = [s for s in living if s not in st.nominators_used]
+        game.rng.shuffle(seats)
+    else:
+        seats = [int(s) for s in body["seats"] if int(s) in living]
+    legal = [s for s in living if s not in taken]
+
+    async def one(s: int):
+        try:
+            resp = await _ai_call(s, _AI_DAY.act(game, s, {"kind": "nominate", "legal_targets": legal}),
+                                  what="nominate")
+            return s, (resp or {}).get("target"), None
+        except Exception as exc:   # surfaced to the page, never silently a pass
+            LOGGER.exception("nomination pick failed seat=%s", s)
+            return s, None, f"{type(exc).__name__}: {exc}"
+
+    if seats:
+        await _light_all(seats, "nominate")
+    results = await asyncio.gather(*(one(s) for s in seats))
+    return JSONResponse({"ok": True, "order": seats,
+                         "choices": {str(s): t for s, t, _ in results},
+                         "errors": {str(s): e for s, _, e in results if e}})
+
+
 @app.post("/st/ai/vote")
 async def st_ai_vote(req: Request) -> JSONResponse:
     """Collect every eligible seat's vote on the seat currently nominated.
@@ -2448,7 +2490,7 @@ let talkTurnLines=new Set();        // "day:turn" keys already given a clickable
 let startedThisSession=false, pendingResume=null;  // a fresh open shows setup; a prior game on the server is offered as "Resume", not auto-started
 const thinkingSeats=new Map();     // seat -> what its in-flight model call is doing (speak/pick/talk/vote)
 const THINK_LABEL={speak:'thinking what to say', talk:'writing a whisper',
-                   vote:'deciding their vote'};
+                   vote:'deciding their vote', nominate:'deciding whether to nominate'};
 let pendingAnim={}, dealFlag=false, settleT=0, clearT=0;  // one-shot token animations keyed by seat; dealFlag = the deal spin is in flight; settleT = post-flip re-render; clearT = post-reveal auto-clear
 let bluffAnim={}, bluffSettleT=0;  // one-shot spin for a bluff token when it's (re)selected; bluffSettleT = its post-spin settle
 // Animation lengths, mirrored from the CSS. The settle re-renders below MUST outlast these or they
@@ -3098,7 +3140,8 @@ function flipFaces(kind, votes, marks, newBlock, oldBlock){
 function livingCount(){ return Object.values(seats).filter(s=>s.alive).length; }
 function majorityNeeded(){ return Math.ceil(livingCount()/2); }
 function startNomination(nominator, nominee){
-  if(nominator===nominee || !dealt || revealMode) return;
+  if(!dealt || revealMode) return;   // nominating yourself is legal (the right-click flow can't, the pass can)
+  if(noms.active){ noms.taken.add(nominee); noms.nominators.add(nominator); }
   nomination={nominator, nominee, votes:new Set(), running:false, faced:false, runTally:0, runSeat:null, marks:{}};
   discNomPause();   // a nomination takes the floor — hold the discussion until it's resolved
   add('action', `&#9878; <b>${esc(aliasOf(seats[nominator]&&seats[nominator].name))}</b> nominates <b>${esc(aliasOf(seats[nominee]&&seats[nominee].name))}</b>.`);
@@ -3170,6 +3213,7 @@ function endNomination(newBlock, oldBlock){
   }
   nomination=null; renderNomination();
   discNomResume();   // nomination resolved (Mark or Close) — the discussion takes the floor back
+  setTimeout(nomsPump, 0);   // ...or the nomination pass moves on to the next seat
   if(faced){ flipFaces('unface', votes, marks, newBlock, oldBlock); return; }  // the vote's flip-back carries the skulls
   // No vote was run, so there's no flip-back — drive a bare flip on the marked token(s) directly, so
   // the skull still swaps IN on the new one and OUT on any it replaced (both flip when re-marking).
@@ -3213,16 +3257,21 @@ async function runVote(){
   if(!nomination.votes.size){
     const nom=nomination, accuser=nom.nominator, accused=nom.nominee;
     const aName=aliasOf(seats[accuser]&&seats[accuser].name), dName=aliasOf(seats[accused]&&seats[accused].name);
+    const self=accuser===accused;
     nom.prelude=true; renderNomination();
-    await nomSpeech(accuser,
-      `You have just nominated ${dName} for execution. Make your accusation to the town: why them, why today.`,
-      aName+' makes the accusation…');
+    await nomSpeech(accuser, self
+      ? `You have just nominated yourself for execution. Tell the town why.`
+      : `You have just nominated ${dName} for execution. Make your accusation to the town: why them, why today.`,
+      aName+(self?' explains the self-nomination…':' makes the accusation…'));
     if(nomination!==nom || nomination.faced || nomination.running){ nom.prelude=false; return; }
-    await nomSpeech(accused,
-      `${aName} has nominated you for execution and the town is about to vote. This is your defense — answer the accusation.`,
-      dName+' answers…');
-    if(nomination!==nom || nomination.faced || nomination.running){ nom.prelude=false; return; }
+    if(!self){
+      await nomSpeech(accused,
+        `${aName} has nominated you for execution and the town is about to vote. This is your defense — answer the accusation.`,
+        dName+' answers…');
+      if(nomination!==nom || nomination.faced || nomination.running){ nom.prelude=false; return; }
+    }
     await aiVotes();      // counted while the defence is being heard
+    nomsPrefetch();       // whoever else picked this nominee chooses again, before it's their turn
     await ttsSettle(0);   // the hands are shown only once the defence has been said
     nom.prelude=false;
     if(!nomination || nomination.faced || nomination.running) return;   // closed/changed mid-call
@@ -3896,13 +3945,92 @@ function renderDayFlow(){
       +`<button class="df-btn stop" data-df="discend">End</button>`;
     return;
   }
+  if(noms.active){
+    const st = nomination ? 'Nominations — vote in progress'
+             : noms.busy ? 'Nominations — choosing…'
+             : `Nominations — ${Math.min(noms.idx, noms.order.length)} of ${noms.order.length} asked`;
+    dayflowEl.innerHTML=`<span class="df-run">${esc(st)}</span>`
+      +`<button class="df-btn stop" data-df="nomsend">End nominations</button>`;
+    return;
+  }
   if(aiPhase.running){
     dayflowEl.innerHTML=`<span class="df-run">${esc(aiPhase.label||'AI phase running')}</span>`
       +`<button class="df-btn stop" data-df="stop">Stop</button>`;
     return;
   }
   dayflowEl.innerHTML=`<button class="df-btn" data-df="talks">Whispers<small>5 rounds</small></button>`
-    +`<button class="df-btn" data-df="disc">Public discussion</button>`;
+    +`<button class="df-btn" data-df="disc">Public discussion</button>`
+    +`<button class="df-btn" data-df="noms">Nominations</button>`;
+}
+
+// ---- Nominations: one pass round the table -------------------------------------------------
+// Everyone living who hasn't nominated today picks at once (a nominee, or pass); the picks are
+// then taken in shuffled order. A pick starts the usual rite (accusation, defence, vote) and the
+// pass waits for the Storyteller's Mark or Close. Anyone whose pick has been nominated by then
+// chooses again; that call starts as soon as the votes are in, so it's usually ready in time.
+const noms={active:false, busy:false, order:[], idx:0, picks:{}, redo:{}, taken:new Set(), nominators:new Set()};
+const seatName=s=>aliasOf(seats[s]&&seats[s].name)||('seat '+(s+1));
+async function nomsChoose(list){
+  const r=await fetch('/st/ai/nominations/choose',{method:'POST',headers:{'Content-Type':'application/json'},
+                      body:JSON.stringify({seats:list, taken:[...noms.taken]})});
+  const d=await r.json(); if(!r.ok) throw new Error(d.error||r.status);
+  const errs=Object.entries(d.errors||{});
+  if(errs.length) statusEl.textContent='nomination call failed: '+errs.map(([s,m])=>`${seatName(+s)} (${m})`).join('; ');
+  return d;
+}
+async function nomsStart(){
+  if(noms.active || nomination) return;
+  if(disc.active) await discEnd();
+  Object.assign(noms,{active:true, busy:true, order:[], idx:0, picks:{}, redo:{}, taken:new Set(), nominators:new Set()});
+  renderDayFlow(); statusEl.textContent='Nominations: everyone is choosing…';
+  try{
+    await fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Nominations are open.'})});
+    const d=await nomsChoose(null);
+    noms.order=d.order||[]; noms.picks=d.choices||{};
+  }catch(e){ statusEl.textContent='nominations: '+e; noms.busy=false; nomsEnd(false); return; }
+  noms.busy=false; nomsPump();
+}
+function nomsPrefetch(){
+  if(!noms.active || !nomination) return;
+  const t=nomination.nominee;
+  noms.order.slice(noms.idx).forEach(s=>{
+    if(noms.picks[s]===t && !noms.redo[s])
+      noms.redo[s]=nomsChoose([s]).then(d=>(d.choices||{})[s]??null).catch(e=>{ statusEl.textContent='nominations: '+e; return null; });
+  });
+}
+async function nomsPump(){
+  if(!noms.active || noms.busy || nomination) return;
+  noms.busy=true; renderDayFlow();
+  try{
+    while(noms.active && noms.idx<noms.order.length){
+      const s=noms.order[noms.idx];
+      if(noms.nominators.has(s) || !(seats[s]&&seats[s].alive)){ noms.idx++; continue; }
+      let pick = noms.redo[s] ? await noms.redo[s] : noms.picks[s];
+      if(pick!=null && noms.taken.has(pick)){   // their pick was nominated since: choose again
+        statusEl.textContent=`${seatName(s)} chooses again…`;
+        pick=((await nomsChoose([s])).choices||{})[s]??null;
+      }
+      noms.idx++;
+      if(!noms.active) break;
+      if(pick!=null && !noms.taken.has(pick)){
+        noms.busy=false;
+        startNomination(s, pick);
+        renderDayFlow();
+        runVote();     // accusation, defence, votes; the Storyteller then Marks or Closes
+        return;
+      }
+    }
+  }catch(e){ statusEl.textContent='nominations: '+e; }
+  noms.busy=false;
+  if(noms.active && noms.idx>=noms.order.length) nomsEnd(true); else renderDayFlow();
+}
+function nomsEnd(finished){
+  if(!noms.active) return;
+  noms.active=false; noms.busy=false; renderDayFlow();
+  if(finished){
+    add('action','&#9878; Nominations closed: everyone has had their chance.');
+    try{ fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Nominations are closed.'})}); }catch(e){}
+  }
 }
 
 // ---- Public discussion: one turn per request, paced by the speaker's VOICE -------------
@@ -3950,6 +4078,8 @@ async function discEnd(){
 async function dayFlowAction(a){
   if(a==='stop'){ try{ await fetch('/st/ai/stop',{method:'POST'}); statusEl.textContent='stopping…'; }catch(e){} return; }
   if(a==='disc'){ discStart(); return; }
+  if(a==='noms'){ nomsStart(); return; }
+  if(a==='nomsend'){ nomsEnd(false); return; }
   if(a==='pause'){ discPause(); return; }
   if(a==='resume'){ discResume(); return; }
   if(a==='discend'){ discEnd(); return; }
