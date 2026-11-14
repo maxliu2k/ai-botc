@@ -122,6 +122,8 @@ def test_evil_team_knows_each_other_and_demon_gets_bluffs() -> None:
     # Each evil player sees the other two evil seats.
     assert len(demon_obs["known_evil"]) == 2
     assert len(minion_obs["known_evil"]) == 2
+    # The Demon knows who its Minions are, not which Minion each one is.
+    assert all("character" not in e for e in demon_obs["known_evil"] + minion_obs["known_evil"])
     assert demon_obs["demon_player_id"] == demon.player_id
     assert minion_obs["demon_player_id"] == demon.player_id
 

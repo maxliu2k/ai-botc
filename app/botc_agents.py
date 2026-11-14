@@ -402,6 +402,15 @@ def _seat_brief(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
                      "whisper to each Minion, give them one of the others to claim. "
                      "Never claim a role outside this list; it is probably in play and will be caught."),
         }
+    elif game.player(player_id).team == botc.TEAM_DEMON:
+        # The Storyteller tells the Demon its bluffs in person (see the log above), as at a real table.
+        ctx["your_bluffs"] = {
+            "note": ("On the first night the Storyteller shows you 3 good characters that are NOT in "
+                     "play (your bluffs); if they have, they're in your log above. Keep ONE for yourself "
+                     "and keep it consistent all game. Your Minions did NOT receive bluffs: in your "
+                     "first whisper to each Minion, give them one of the others to claim. Never hand "
+                     "out or claim a role you weren't shown; it is probably in play and will be caught."),
+        }
     elif game.player(player_id).team == botc.TEAM_MINION:
         ctx["your_bluffs"] = {
             "safe_to_claim": [],

@@ -1037,9 +1037,11 @@ class BotcGame:
         }
         # Evil players (minions + demon) know their team.  A Drunk is GOOD and gets nothing.
         if p.team in EVIL_TEAMS:
+            # Who the team is, and which of them is the Demon -- never which Minion each one
+            # is (official rules: the Demon learns its Minions, not their characters).
             obs["known_evil"] = [
                 {"player_id": q.player_id, "short_id": avalon.public_player_id(q.name),
-                 "name": q.name, "character": q.character, "team": q.team}
+                 "name": q.name, "team": q.team}
                 for q in self.state.players if q.team in EVIL_TEAMS and q.player_id != player_id
             ]
             demon_seat = self.state.grimoire.demon_seat

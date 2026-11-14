@@ -4315,12 +4315,7 @@ function startPhaseHold(){
   showHoldMeter('Hold to change phase');
   nHoldT=setTimeout(()=>{
     nHolding=false; nConsumed=true; phaseHoldEl.classList.remove('on');
-    if(!dealt) return;
-    // The Demon is shown 3 bluffs on Night 1; easy to forget, and without them it invents
-    // claims (and hands its Minions claims) that are often in play.
-    if(/NIGHT/.test(lastPhase.phase||'') && (lastPhase.night||0)<=1 && !bluffs.length &&
-       !confirm('No Demon bluffs are set. The Demon only sees them once you fill the 3 bluff slots on the board. Start the day anyway?')) return;
-    op({op:'toggle_phase'});
+    if(dealt) op({op:'toggle_phase'});
   }, 1000);
 }
 function cancelPhaseHold(){ clearTimeout(nHoldT); nHolding=false; if(phaseHoldEl) phaseHoldEl.classList.remove('on'); }
