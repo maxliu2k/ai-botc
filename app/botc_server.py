@@ -2251,6 +2251,13 @@ _INDEX_HTML = r"""<!doctype html>
     <input type="checkbox" id="ttsToggle" style="accent-color:var(--gold);cursor:pointer">
     <span>Voice narration <span style="color:var(--faint)">(ElevenLabs — each model its own voice)</span></span>
   </label>
+  <label style="display:flex;gap:9px;align-items:center;margin-top:8px;color:var(--ink-dim);font-size:12.5px">
+    <span>Background</span>
+    <select id="bgFps" style="background:#180a0e;color:var(--gold);border:1px solid var(--gold-dim);border-radius:6px;padding:2px 4px;cursor:pointer">
+      <option value="60">Smooth (60 fps)</option><option value="30">Balanced (30 fps)</option>
+      <option value="15">Light (15 fps)</option><option value="0">Paused</option>
+    </select>
+  </label>
   <div class="hint">Click a seat → AI turn · right-click a seat to manage. Use the &lsaquo;&nbsp;&rsaquo; tabs at the screen edges to collapse the side panels.</div>
 </div>
 <button id="lcolToggle" class="coltoggle" title="Collapse / expand the log panel" aria-label="Toggle left panel">&lsaquo;</button>
@@ -2387,8 +2394,10 @@ function gearPath(cx,cy,m,N,phase){
   };
   try { off = canvas.transferControlToOffscreen(); }
   catch (e) { console.error('transferControlToOffscreen failed — backdrop disabled', e); return; }
+  var bgFps=30; try{ var f=parseInt(localStorage.getItem('botc.bgfps'),10); if([0,15,30,60].indexOf(f)>=0) bgFps=f; }catch(e){}
   worker.postMessage({ type:'init', canvas: off, w: innerWidth, h: innerHeight, dpr: dpr(),
-                       night: night(), dread: 0, boardGeo: window.__boardGeo || null, bloom: true }, [off]);
+                       night: night(), dread: 0, boardGeo: window.__boardGeo || null, bloom: true, fps: bgFps }, [off]);
+  window.__bgFps=bgFps;
   // Feed DOM-state changes to the worker on a light 10Hz poll (off the render path).
   var lW=innerWidth, lH=innerHeight, lN=night(), lHid=document.hidden, lBG=window.__boardGeo || null;
   setInterval(function(){
@@ -4537,6 +4546,16 @@ circleEl.addEventListener('mouseleave', cancelNomHold);
   if(ttsT) ttsT.addEventListener('change',()=>window.__setTts(ttsT.checked));
   if(ttsB) ttsB.addEventListener('click',()=>window.__setTts(!ttsOn));
   window.__setTts(ttsOn);   // paint the initial state so OFF is visibly OFF
+  const bgEl=$('#bgFps');
+  if(bgEl){
+    bgEl.value=String(window.__bgFps!=null ? window.__bgFps : 30);
+    bgEl.addEventListener('change',()=>{
+      const f=parseInt(bgEl.value,10);
+      try{ localStorage.setItem('botc.bgfps', String(f)); }catch(e){}
+      if(window.__cityWorker) window.__cityWorker.postMessage({type:'fps', fps:f});
+      statusEl.textContent='background: '+(f?f+' fps':'paused');
+    });
+  }
   const volEl=$('#ttsVol');
   if(volEl){
     const paintVol=()=>{ volEl.value=Math.round(ttsVolume*100); volEl.title='Voice volume: '+Math.round(ttsVolume*100)+'%'; };

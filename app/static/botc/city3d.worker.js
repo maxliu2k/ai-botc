@@ -7,7 +7,7 @@
 // document.body.classList('night'), window.__boardGeo, document.hidden) is fed
 // in from the main thread via postMessage. See initCityWorker() in the page.
 // ============================================================================
-var __env = { w: 300, h: 300, dpr: 1, night: 0, dread: 0, boardGeo: null, hidden: false, bloom: true };
+var __env = { w: 300, h: 300, dpr: 1, night: 0, dread: 0, boardGeo: null, hidden: false, bloom: true, fps: 30 };
 var __canvas = null;
 self.window = self;
 Object.defineProperty(self, 'innerWidth',       { get: function () { return __env.w; } });
@@ -5430,11 +5430,18 @@ function initCity3D() {
     // render scale it cannot affect framing, centering or sharpness. The orbit takes ~160s per
     // revolution, so even single-digit rates read as smooth motion. Measured: the cap holds
     // (15 -> 15.1fps actual), so this number is real, not aspirational.
-    var BACKDROP_FPS = 60;   // affordable now the traffic count is a third of what it was
-    var last = 0, lastFrame = 0, FRAME_MS = 1000 / BACKDROP_FPS;
+    // Measured at 1920x1080: ~14.7 ms of GPU per frame, so 60fps kept the GPU ~88% busy and the
+    // board lagged. The rate is the Storyteller's choice (settings panel; 0 = paused on the last
+    // frame), default 30: the orbit is slow enough that it looks the same at half the cost.
+    var BACKDROP_FPS = __env.fps;
+    var last = 0, lastFrame = 0, FRAME_MS = 1000 / Math.max(1, BACKDROP_FPS);
+    self.__setBackdropFps = function (n) {
+      BACKDROP_FPS = Math.max(0, +n || 0); FRAME_MS = 1000 / Math.max(1, BACKDROP_FPS); last = 0;
+    };
     (function tick(ts) {
       requestAnimationFrame(tick);
-      if (dead || document.hidden) { last = 0; return; }
+      // Paused still draws the first frame, so the city is there, just still.
+      if (dead || document.hidden || (BACKDROP_FPS <= 0 && shown)) { last = 0; return; }
       if (ts - lastFrame < FRAME_MS - 4) return;         // frame-rate cap
       lastFrame = ts;
       var dt = last ? (ts - last) / 1000 : 0.016;
@@ -5567,6 +5574,7 @@ self.onmessage = function (e) {
     __canvas = d.canvas;
     __env.w = d.w; __env.h = d.h; __env.dpr = d.dpr;
     __env.night = d.night; __env.dread = d.dread; __env.boardGeo = d.boardGeo; __env.bloom = d.bloom;
+    if (d.fps != null) __env.fps = d.fps;
     try { __canvas.style = {}; } catch (e2) {}
     // The backdrop fades in by adding class 'on' to the canvas; forward that to the real element.
     __canvas.classList = { add: function () { self.postMessage({ type: 'shown' }); },
@@ -5579,6 +5587,9 @@ self.onmessage = function (e) {
     if ('dread' in d) __env.dread = d.dread;
     if ('boardGeo' in d) __env.boardGeo = d.boardGeo;
     if ('hidden' in d) __env.hidden = d.hidden;
+  } else if (d.type === 'fps') {
+    __env.fps = d.fps;
+    if (self.__setBackdropFps) self.__setBackdropFps(d.fps);
   } else if (d.type === 'fireworks') {
     var fw = fireworksInit();
     if (fw) {
