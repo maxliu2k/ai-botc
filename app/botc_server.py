@@ -2225,6 +2225,8 @@ _INDEX_HTML = r"""<!doctype html>
   <div id="hdrctl"></div>
   <span class="status" id="status"></span>
   <button id="ttsBtn" title="Voice narration (ElevenLabs)" aria-label="Toggle voice narration">&#128266;</button>
+  <input type="range" id="ttsVol" min="0" max="100" step="1" value="100" title="Voice volume" aria-label="Voice volume"
+         style="width:84px;accent-color:var(--gold);cursor:pointer;margin:0 6px 0 -2px;vertical-align:middle">
   <button id="settingsBtn" title="Keybinds &amp; settings" aria-label="Keybinds and settings">&#9881;</button>
   <a class="ccc" href="https://bloodontheclocktower.com" target="_blank" rel="noopener" title="Character art & data are property of The Pandemonium Institute, used under the Community Content Policy"><img src="/assets/ccc.png" alt="Community Content"></a>
 </header>
@@ -3502,6 +3504,7 @@ function streamEnd(evt){
 // Narration is ON by default now — it's the point of the arena. Only an explicit '0' (the ST
 // having turned it off) keeps it quiet, so a fresh browser starts with voices.
 let ttsOn=true; try{ ttsOn = localStorage.getItem('botc.tts')!=='0'; }catch(e){}
+let ttsVolume=1; try{ const v=parseFloat(localStorage.getItem('botc.ttsVol')); if(v>=0 && v<=1) ttsVolume=v; }catch(e){}
 const ttsQueue=[]; let ttsPlaying=false, ttsAudio=null, ttsSeat=null;   // ttsSeat = seat whose voice is playing
 let ttsEnqueued=0;   // lines ever queued, so a caller can tell when the line it asked for has arrived
 // Queue a line to be spoken. `show` (optional) draws it on the board; it runs when the voice
@@ -3542,6 +3545,7 @@ async function pumpTts(){
     }
     const blob=clip.blob; url=URL.createObjectURL(blob);
     const a=new Audio(url); ttsAudio=a; a.onended=done; a.onerror=done;
+    a.volume=ttsVolume;
     a.playbackRate=1.0;    // natural speaking pace
     wd=setTimeout(done, Math.min(90, blob.size/16000 + 12)*1000);   // clip length (128kbps mp3) + margin
     ttsSeat=item.seat; paintSeatStates();      // glow starts with the voice, not the request
@@ -4517,6 +4521,17 @@ circleEl.addEventListener('mouseleave', cancelNomHold);
   if(ttsT) ttsT.addEventListener('change',()=>window.__setTts(ttsT.checked));
   if(ttsB) ttsB.addEventListener('click',()=>window.__setTts(!ttsOn));
   window.__setTts(ttsOn);   // paint the initial state so OFF is visibly OFF
+  const volEl=$('#ttsVol');
+  if(volEl){
+    const paintVol=()=>{ volEl.value=Math.round(ttsVolume*100); volEl.title='Voice volume: '+Math.round(ttsVolume*100)+'%'; };
+    volEl.addEventListener('input',()=>{
+      ttsVolume=Math.max(0, Math.min(1, volEl.value/100));
+      if(ttsAudio) ttsAudio.volume=ttsVolume;   // the line being spoken changes too
+      try{ localStorage.setItem('botc.ttsVol', String(ttsVolume)); }catch(e){}
+      paintVol();
+    });
+    paintVol();
+  }
   // FPS readout — runs ONLY while the panel is open. The UI number comes from an rAF
   // sampler, and a permanently re-arming rAF would itself force the page to produce frames
   // (the very cost we spent all day removing), so it must die with the panel. The 3D number
