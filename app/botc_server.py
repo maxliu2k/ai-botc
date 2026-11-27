@@ -2197,6 +2197,11 @@ _INDEX_HTML = r"""<!doctype html>
   body.lcol-collapsed #lcolToggle{ left:0; }
   #rcolToggle{ right:262px; border-radius:8px 0 0 8px; border-right:none; }
   body.rcol-collapsed #rcolToggle{ right:0; }
+  /* The header controls (voice, volume, settings, Abort...) sit beside the right panel when
+     it's open, sliding with it, rather than on top of its contents. */
+  header, #settingsPanel{ transition:right .22s ease; }
+  body:not(.rcol-collapsed) header{ right:262px; }
+  body:not(.rcol-collapsed) #settingsPanel{ right:276px; }
 
   /* ---- Settings / keybinds (gear in the header) ----------------------------- */
   #settingsBtn{ cursor:pointer; background:linear-gradient(#241016,#180a0e); color:var(--gold); border:1px solid var(--gold-dim);
