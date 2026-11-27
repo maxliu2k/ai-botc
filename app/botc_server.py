@@ -396,6 +396,19 @@ def emit_transient(kind: str, **payload: Any) -> None:
 _SAVE_PATH = Path(os.environ.get("BOTC_AUTOSAVE") or Path(__file__).resolve().parent / ".botc_autosave.json")
 
 
+def _save_blob(game: "botc.BotcGame") -> Dict[str, Any]:
+    return {
+        "version": 1,
+        "started_at": STATE.get("started_at"),
+        "events": STATE["events"],
+        "game": game.to_snapshot(),
+        "chats": STATE.get("chats", {}),
+        "dawn_pending": sorted(STATE.get("dawn_pending", set())),
+        # This game's spend, so a server restart doesn't zero the cost panel.
+        "usage": {"text": avalon.usage_snapshot(), "tts": _TTS_USAGE},
+    }
+
+
 def _persist() -> None:
     """Atomically write the current interactive game + event log to disk.  Best-effort:
     a failure is logged, never raised — autosave must not break a live game."""
@@ -403,20 +416,47 @@ def _persist() -> None:
     if game is None:
         return
     try:
-        blob = json.dumps({
-            "version": 1,
-            "events": STATE["events"],
-            "game": game.to_snapshot(),
-            "chats": STATE.get("chats", {}),
-            "dawn_pending": sorted(STATE.get("dawn_pending", set())),
-            # This game's spend, so a server restart doesn't zero the cost panel.
-            "usage": {"text": avalon.usage_snapshot(), "tts": _TTS_USAGE},
-        })
+        blob = json.dumps(_save_blob(game))
         tmp = _SAVE_PATH.with_suffix(".tmp")
         tmp.write_text(blob, encoding="utf-8")
         os.replace(tmp, _SAVE_PATH)   # atomic: a crash mid-write can't corrupt the save
     except Exception:
         LOGGER.exception("autosave failed")
+    if game.state.game_over:
+        _archive()   # a finished game is kept, and kept current through the post-game chat
+
+
+# Every game is kept here, one file per game: <started>_<good-won|evil-won|unfinished|aborted>.json.
+# Same format as the autosave, so a copy can be dropped back in place to reopen it.
+_ARCHIVE_DIR = _SAVE_PATH.parent / "games"
+
+
+def _archive(status: str = "unfinished") -> None:
+    """Copy the current game into games/. A finished game is named for its winner whatever
+    ``status`` says; one that never got past the first night (a misdeal) isn't kept."""
+    game = STATE.get("game")
+    if game is None:
+        return
+    st = game.state
+    if st.game_over and st.winner:
+        status = f"{str(st.winner).lower()}-won"
+    elif st.day_number < 1:
+        return
+    started = STATE.get("started_at") or time.strftime("%Y-%m-%d_%H%M%S")
+    STATE["started_at"] = started
+    path = _ARCHIVE_DIR / f"{started}_{status}.json"
+    try:
+        _ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+        blob = _save_blob(game)
+        blob.update(status=status, archived_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(blob), encoding="utf-8")
+        os.replace(tmp, path)
+        for old in _ARCHIVE_DIR.glob(f"{started}_*.json"):   # one file per game, under its latest status
+            if old != path:
+                old.unlink()
+    except Exception:
+        LOGGER.exception("archiving the game failed")
 
 
 def _clear_persist() -> None:
@@ -441,6 +481,7 @@ def _restore_from_disk() -> None:
         STATE["events"] = list(snap.get("events", []))
         STATE["chats"] = {int(k): v for k, v in (snap.get("chats") or {}).items()}
         STATE["dawn_pending"] = {int(s) for s in snap.get("dawn_pending") or []}
+        STATE["started_at"] = snap.get("started_at")
         usage = snap.get("usage") or {}
         avalon.USAGE.clear(); avalon.USAGE.update({k: dict(v) for k, v in (usage.get("text") or {}).items()})
         _TTS_USAGE.clear(); _TTS_USAGE.update({k: dict(v) for k, v in (usage.get("tts") or {}).items()})
@@ -669,6 +710,8 @@ async def st_new(req: Request) -> JSONResponse:
         _normalize_aliases(game)   # route AI turns by the short alias; keep full names for display
     except botc.BotcSetupError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    _archive()   # the game being replaced is kept before the new deal overwrites the save
+    STATE["started_at"] = time.strftime("%Y-%m-%d_%H%M%S")
     STATE["game"] = game
     STATE["events"] = []
     STATE["chats"] = {}          # a fresh deal starts fresh private conversations
@@ -1326,7 +1369,9 @@ async def st_abort() -> JSONResponse:
     starts fresh (unlike End Game, which reveals the Grimoire and records a winner)."""
     STATE["ai_cancel"] = True
     STATE["ai_busy"] = False
+    _archive("aborted")   # wiped from the table, but still kept in games/
     STATE["game"] = None
+    STATE["started_at"] = None
     STATE["chats"] = {}
     STATE["disc"] = None
     STATE["events"] = []

@@ -46,3 +46,4 @@ app/static/botc/*.webp
 # documentation the repo maintains. chat.md explains where the backdrop's
 # frame-time work actually lives (the sushi-buffet draft, not here).
 chat.md
+app/games/
