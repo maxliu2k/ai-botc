@@ -19,8 +19,8 @@ Provider routing, in the order ``avalon._call_one`` checks it:
 
 ``DEFAULT_AGENT_MODELS`` holds first-party IDs where a first-party path exists;
 ``OPENROUTER_AGENT_MODELS`` holds the OpenRouter slug for the same alias. The
-two differ per alias (e.g. "Opus" is ``claude-opus-5`` first-party but
-``anthropic/claude-opus-5`` on OpenRouter), so they are kept as separate tables
+two differ per alias (e.g. "Opus" is ``claude-opus-5-5`` first-party but
+``anthropic/claude-opus-5.5`` on OpenRouter), so they are kept as separate tables
 rather than derived from one another.
 """
 
@@ -30,18 +30,18 @@ import os
 
 DEFAULT_AGENT_MODELS = {
     # --- Current official roster (aliases used by the BOTC arena) ---
-    "Sol": "openai/gpt-5.6-sol",
-    "Terra": "openai/gpt-5.6-terra",
-    "Sonnet": "claude-sonnet-5",
-    "Opus": "claude-opus-5",
-    "Fable": "anthropic/claude-fable-5",
-    "Flash": "gemini-3.6-flash",
-    "Pro": "gemini-3.1-pro-preview",
-    "DeepSeek": "deepseek/deepseek-v4-pro",
-    "Kimi": "moonshotai/kimi-k3",
-    "GLM": "z-ai/glm-5.2",
-    "Grok": "x-ai/grok-4.5",
-    "Spark": "meta/muse-spark-1.1",
+    "Sol": "openai/gpt-6.2-sol",
+    "Terra": "openai/gpt-6.1-terra",
+    "Sonnet": "claude-sonnet-5-5",
+    "Opus": "claude-opus-5-5",
+    "Fable": "anthropic/claude-fable-5.2",
+    "Flash": "gemini-3.8-flash",
+    "Pro": "gemini-4-argon",
+    "DeepSeek": "deepseek/deepseek-v4-pro-0813",
+    "Kimi": "moonshotai/kimi-k3.1-pro",
+    "GLM": "z-ai/glm-5.3",
+    "Grok": "x-ai/grok-4.7",
+    "Spark": "meta/muse-spark-1.3",
     # --- Legacy aliases (retained: seats can still be dealt these by name) ---
     "GPT-4o": "gpt-4o",
     "GPT-5.4": "gpt-5.4",
@@ -51,18 +51,18 @@ DEFAULT_AGENT_MODELS = {
 }
 
 OPENROUTER_AGENT_MODELS = {
-    "Sol": "openai/gpt-5.6-sol",
-    "Terra": "openai/gpt-5.6-terra",
-    "Sonnet": "anthropic/claude-sonnet-5",
-    "Opus": "anthropic/claude-opus-5",
-    "Fable": "anthropic/claude-fable-5",
-    "Flash": "google/gemini-3.6-flash",
-    "Pro": "google/gemini-3.1-pro-preview",
-    "DeepSeek": "deepseek/deepseek-v4-pro",
-    "Kimi": "moonshotai/kimi-k3",
-    "GLM": "z-ai/glm-5.2",
-    "Grok": "x-ai/grok-4.5",
-    "Spark": "meta/muse-spark-1.1",
+    "Sol": "openai/gpt-6.2-sol",
+    "Terra": "openai/gpt-6.1-terra",
+    "Sonnet": "anthropic/claude-sonnet-5.5",
+    "Opus": "anthropic/claude-opus-5.5",
+    "Fable": "anthropic/claude-fable-5.2",
+    "Flash": "google/gemini-3.8-flash",
+    "Pro": "google/gemini-4-argon",
+    "DeepSeek": "deepseek/deepseek-v4-pro-0813",
+    "Kimi": "moonshotai/kimi-k3.1-pro",
+    "GLM": "z-ai/glm-5.3",
+    "Grok": "x-ai/grok-4.7",
+    "Spark": "meta/muse-spark-1.3",
     "GPT-4o": "openai/gpt-4o",
     "GPT-5.4": "openai/gpt-5.4",
     "o3": "openai/o3",

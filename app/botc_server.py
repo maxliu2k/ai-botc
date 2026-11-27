@@ -44,10 +44,23 @@ LOGGER = logging.getLogger("botc.server")
 # The roster shows full product names; the LLM router keys off short aliases,
 # each routed to its real OpenRouter model in avalon.OPENROUTER_MODEL_BY_ALIAS.
 ROSTER_ALIAS: Dict[str, str] = {
-    "GPT-5.6 Sol": "Sol", "GPT-5.6 Terra": "Terra",
-    "Claude Sonnet 5": "Sonnet", "Claude Opus 5": "Opus", "Claude Fable 5": "Fable",
-    "Gemini 3.6 Flash": "Flash", "Gemini 3.1 Pro (Preview)": "Pro",
-    "DeepSeek V4 Pro": "DeepSeek", "Kimi K3": "Kimi", "GLM 5.2": "GLM", "Grok 4.5": "Grok",
+    "GPT-6.2 Sol": "Sol", "GPT-6.1 Terra": "Terra",
+    "Claude Sonnet 5.5": "Sonnet", "Claude Opus 5.5": "Opus", "Claude Fable 5.2": "Fable",
+    "Gemini 3.8 Flash": "Flash", "Gemini 4 Argon": "Pro",
+    "DeepSeek V4 Pro 0813": "DeepSeek", "Kimi K3.1 Pro": "Kimi", "GLM 5.3": "GLM", "Grok 4.7": "Grok",
+    "Muse Spark 1.3": "Spark",
+    # Names before the 2026-11-26 upgrade, so older saved games still route.
+    "GPT-5.6 Sol": "Sol",
+    "GPT-5.6 Terra": "Terra",
+    "Claude Sonnet 5": "Sonnet",
+    "Claude Opus 5": "Opus",
+    "Claude Fable 5": "Fable",
+    "Gemini 3.6 Flash": "Flash",
+    "Gemini 3.1 Pro (Preview)": "Pro",
+    "DeepSeek V4 Pro": "DeepSeek",
+    "Kimi K3": "Kimi",
+    "GLM 5.2": "GLM",
+    "Grok 4.5": "Grok",
     "Muse Spark 1.1": "Spark",
 }
 
@@ -272,10 +285,10 @@ async def tts_voices() -> JSONResponse:
 ROSTER_ALIAS.update({"Red": "Red", "Orange": "Orange", "Yellow": "Yellow", "Green": "Green", "Cyan": "Cyan", "Blue": "Blue", "Purple": "Purple", "Magenta": "Magenta"})
 
 # 11 AIs by default; Trouble Brewing supports 5..15 seats.
-DEFAULT_SEATS: List[str] = ["GPT-5.6 Sol", "GPT-5.6 Terra", "Claude Sonnet 5",
-                            "Claude Opus 5", "Claude Fable 5", "Gemini 3.6 Flash",
-                            "Gemini 3.1 Pro (Preview)", "DeepSeek V4 Pro", "Kimi K3", "Muse Spark 1.1",
-                            "GLM 5.2", "Grok 4.5"]
+DEFAULT_SEATS: List[str] = ["GPT-6.2 Sol", "GPT-6.1 Terra", "Claude Sonnet 5.5",
+                            "Claude Opus 5.5", "Claude Fable 5.2", "Gemini 3.8 Flash",
+                            "Gemini 4 Argon", "DeepSeek V4 Pro 0813", "Kimi K3.1 Pro", "Muse Spark 1.3",
+                            "GLM 5.3", "Grok 4.7"]
 
 # --------------------------------------------------------------------------
 # In-memory game + event bus (one game at a time — it's a spectator arena).
@@ -2521,7 +2534,7 @@ bluffbarEl.addEventListener('click',e=>{ const b=e.target.closest('[data-bluff]'
   pickRole('Set demon bluff '+(i+1),
     cid=>{ const arr=bluffs.slice(); arr[i]=cid; op({op:'set_bluffs',bluffs:arr.filter(Boolean)}); },
     r=> r.team==='minion' || r.team==='demon' || inPlay.has(r.id) || taken.has(r.id)); });
-const MODELS=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta','GPT-5.6 Sol','GPT-5.6 Terra','Claude Sonnet 5','Claude Opus 5','Claude Fable 5','Gemini 3.6 Flash','Gemini 3.1 Pro (Preview)','DeepSeek V4 Pro','Kimi K3','Muse Spark 1.1','GLM 5.2','Grok 4.5'];
+const MODELS=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta','GPT-6.2 Sol','GPT-6.1 Terra','Claude Sonnet 5.5','Claude Opus 5.5','Claude Fable 5.2','Gemini 3.8 Flash','Gemini 4 Argon','DeepSeek V4 Pro 0813','Kimi K3.1 Pro','Muse Spark 1.3','GLM 5.3','Grok 4.7'];
 // Default: 8-player mode with the strongest models (Artificial Analysis Intelligence
 // Index, Jul 2026). The ST can change seats/count with the seat manager (key 1).
 let seatSetup=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta'];
@@ -2532,16 +2545,16 @@ const TCOL={townsfolk:'#6ba0e0',outsider:'#3fd6bf',minion:'#e2761d',demon:'#e860
 const TXTCOL={townsfolk:'#204a80',outsider:'#0b6151',minion:'#8a430a',demon:'#961c11'};
 // Short aliases — mirrors ROSTER_ALIAS in botc_server.py. Used where the full product names are
 // too long to be readable, e.g. the nomination bar.
-const ALIAS={'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cyan':'Cyan','Blue':'Blue','Purple':'Purple','Magenta':'Magenta','GPT-5.6 Sol':'Sol','GPT-5.6 Terra':'Terra','Claude Sonnet 5':'Sonnet','Claude Opus 5':'Opus','Claude Fable 5':'Fable','Gemini 3.6 Flash':'Flash','Gemini 3.1 Pro (Preview)':'Pro','DeepSeek V4 Pro':'DeepSeek','Kimi K3':'Kimi','Muse Spark 1.1':'Spark','GLM 5.2':'GLM','Grok 4.5':'Grok'};
+const ALIAS={'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cyan':'Cyan','Blue':'Blue','Purple':'Purple','Magenta':'Magenta','GPT-6.2 Sol':'Sol','GPT-6.1 Terra':'Terra','Claude Sonnet 5.5':'Sonnet','Claude Opus 5.5':'Opus','Claude Fable 5.2':'Fable','Gemini 3.8 Flash':'Flash','Gemini 4 Argon':'Pro','DeepSeek V4 Pro 0813':'DeepSeek','Kimi K3.1 Pro':'Kimi','Muse Spark 1.3':'Spark','GLM 5.3':'GLM','Grok 4.7':'Grok'};
 const aliasOf=nm=>ALIAS[nm]||nm||'?';
-const LOGO={'Red':'__RAINBOW_LOGO__','Orange':'__RAINBOW_LOGO__','Yellow':'__RAINBOW_LOGO__','Green':'__RAINBOW_LOGO__','Cyan':'__RAINBOW_LOGO__','Blue':'__RAINBOW_LOGO__','Purple':'__RAINBOW_LOGO__','Magenta':'__RAINBOW_LOGO__','GPT-5.6 Sol':'gpt','GPT-5.6 Terra':'gpt','Claude Sonnet 5':'claude','Claude Opus 5':'claude','Claude Fable 5':'claude','Gemini 3.6 Flash':'gemini','Gemini 3.1 Pro (Preview)':'gemini','DeepSeek V4 Pro':'deepseek','Kimi K3':'kimi','GLM 5.2':'glm','Grok 4.5':'grok','Muse Spark 1.1':'llama'};
+const LOGO={'Red':'__RAINBOW_LOGO__','Orange':'__RAINBOW_LOGO__','Yellow':'__RAINBOW_LOGO__','Green':'__RAINBOW_LOGO__','Cyan':'__RAINBOW_LOGO__','Blue':'__RAINBOW_LOGO__','Purple':'__RAINBOW_LOGO__','Magenta':'__RAINBOW_LOGO__','GPT-6.2 Sol':'gpt','GPT-6.1 Terra':'gpt','Claude Sonnet 5.5':'claude','Claude Opus 5.5':'claude','Claude Fable 5.2':'claude','Gemini 3.8 Flash':'gemini','Gemini 4 Argon':'gemini','DeepSeek V4 Pro 0813':'deepseek','Kimi K3.1 Pro':'kimi','GLM 5.3':'glm','Grok 4.7':'grok','Muse Spark 1.3':'llama'};
 // Per-model accent colours (brand-tuned).
-const COLOR={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c','GPT-5.6 Sol':'#ffffff','GPT-5.6 Terra':'#ffd23b','Claude Sonnet 5':'#b5651d','Claude Opus 5':'#ff6200','Claude Fable 5':'#ef6a4d','Gemini 3.6 Flash':'#4285F4','Gemini 3.1 Pro (Preview)':'#111d52','DeepSeek V4 Pro':'#adefff','Kimi K3':'#37c24a','GLM 5.2':'#6d2342','Grok 4.5':'#000000','Muse Spark 1.1':'#e93ae9'};
+const COLOR={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c','GPT-6.2 Sol':'#ffffff','GPT-6.1 Terra':'#ffd23b','Claude Sonnet 5.5':'#b5651d','Claude Opus 5.5':'#ff6200','Claude Fable 5.2':'#ef6a4d','Gemini 3.8 Flash':'#4285F4','Gemini 4 Argon':'#111d52','DeepSeek V4 Pro 0813':'#adefff','Kimi K3.1 Pro':'#37c24a','GLM 5.3':'#6d2342','Grok 4.7':'#000000','Muse Spark 1.3':'#e93ae9'};
 const colorOf=m=>COLOR[m]||'#7a5a3a';
 // CSS filter applied to specific provider logos (e.g. render the Claude mark near-white).
 const LOGOFILTER={claude:'saturate(0.68) brightness(1.24)', glm:'brightness(0)'};
 // Nametag text colour — usually the model colour, but overridden where that colour is unreadable on the dark panel.
-const LABELCOL={'Grok 4.5':'#ffffff','Gemini 3.1 Pro (Preview)':'#6f8ae0','GLM 5.2':'#c46a86'};
+const LABELCOL={'Grok 4.7':'#ffffff','Gemini 4 Argon':'#6f8ae0','GLM 5.3':'#c46a86'};
 const labelColorOf=m=>LABELCOL[m]||colorOf(m);
 // Symmetrical idle ornament for the town-square centre (concentric circles + diamonds).
 let seats={}, grimoire=null, refData=null, reminderTokens=[], bluffs=[], redHerring=null, tokensAvail=[], lastPhase={phase:''};
