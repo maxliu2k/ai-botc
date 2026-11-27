@@ -3215,7 +3215,7 @@ function endNomination(newBlock, oldBlock){
   }
   nomination=null; renderNomination();
   discNomResume();   // nomination resolved (Mark or Close) — the discussion takes the floor back
-  setTimeout(nomsPump, 0);   // ...or the nomination pass moves on to the next seat
+  nomsAfterNomination();     // ...or the nomination pass waits for "Next nomination"
   if(faced){ flipFaces('unface', votes, marks, newBlock, oldBlock); return; }  // the vote's flip-back carries the skulls
   // No vote was run, so there's no flip-back — drive a bare flip on the marked token(s) directly, so
   // the skull still swaps IN on the new one and OUT on any it replaced (both flip when re-marking).
@@ -3954,6 +3954,7 @@ function renderDayFlow(){
              : noms.busy ? 'Nominations — choosing…'
              : `Nominations — ${Math.min(noms.idx, noms.order.length)} of ${noms.order.length} asked`;
     dayflowEl.innerHTML=`<span class="df-run">${esc(st)}</span>`
+      +(noms.waiting && !nomination ? `<button class="df-btn" data-df="nomsnext">Next nomination</button>` : '')
       +`<button class="df-btn stop" data-df="nomsend">End nominations</button>`;
     return;
   }
@@ -3972,7 +3973,7 @@ function renderDayFlow(){
 // then taken in shuffled order. A pick starts the usual rite (accusation, defence, vote) and the
 // pass waits for the Storyteller's Mark or Close. Anyone whose pick has been nominated by then
 // chooses again; that call starts as soon as the votes are in, so it's usually ready in time.
-const noms={active:false, busy:false, order:[], idx:0, picks:{}, redo:{}, failed:new Set(), taken:new Set(), nominators:new Set()};
+const noms={active:false, busy:false, waiting:false, order:[], idx:0, picks:{}, redo:{}, failed:new Set(), taken:new Set(), nominators:new Set()};
 const seatName=s=>aliasOf(seats[s]&&seats[s].name)||('seat '+(s+1));
 async function nomsChoose(list){
   const r=await fetch('/st/ai/nominations/choose',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -3986,7 +3987,7 @@ async function nomsChoose(list){
 async function nomsStart(){
   if(noms.active || nomination) return;
   if(disc.active) await discEnd();
-  Object.assign(noms,{active:true, busy:true, order:[], idx:0, picks:{}, redo:{}, failed:new Set(), taken:new Set(), nominators:new Set()});
+  Object.assign(noms,{active:true, busy:true, waiting:false, order:[], idx:0, picks:{}, redo:{}, failed:new Set(), taken:new Set(), nominators:new Set()});
   renderDayFlow(); statusEl.textContent='Nominations: everyone is choosing…';
   try{
     await fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Nominations are open.'})});
@@ -4003,8 +4004,17 @@ function nomsPrefetch(){
       noms.redo[s]=nomsChoose([s]).then(d=>(d.choices||{})[s]??null).catch(e=>{ statusEl.textContent='nominations: '+e; return null; });
   });
 }
+// After each nomination is Marked or Closed the pass holds until "Next nomination", so the
+// Storyteller can end a nomination without the next one starting. With nobody left to ask it
+// just closes.
+function nomsAfterNomination(){
+  if(!noms.active) return;
+  if(noms.idx>=noms.order.length){ nomsEnd(true); return; }
+  noms.waiting=true; renderDayFlow();
+}
+function nomsNext(){ if(!noms.active || nomination) return; noms.waiting=false; nomsPump(); }
 async function nomsPump(){
-  if(!noms.active || noms.busy || nomination) return;
+  if(!noms.active || noms.busy || noms.waiting || nomination) return;
   noms.busy=true; renderDayFlow();
   try{
     while(noms.active && noms.idx<noms.order.length){
@@ -4036,7 +4046,7 @@ async function nomsPump(){
 }
 function nomsEnd(finished){
   if(!noms.active) return;
-  noms.active=false; noms.busy=false; renderDayFlow();
+  noms.active=false; noms.busy=false; noms.waiting=false; renderDayFlow();
   if(finished){
     add('action','&#9878; Nominations closed: everyone has had their chance.');
     try{ fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Nominations are closed.'})}); }catch(e){}
@@ -4090,6 +4100,7 @@ async function dayFlowAction(a){
   if(a==='disc'){ discStart(); return; }
   if(a==='noms'){ nomsStart(); return; }
   if(a==='nomsend'){ nomsEnd(false); return; }
+  if(a==='nomsnext'){ nomsNext(); return; }
   if(a==='pause'){ discPause(); return; }
   if(a==='resume'){ discResume(); return; }
   if(a==='discend'){ discEnd(); return; }
