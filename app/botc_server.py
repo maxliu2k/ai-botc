@@ -1082,7 +1082,9 @@ async def st_ai_postgame(req: Request) -> JSONResponse:
     demon = game.demon_seat()
     demon_name = game.player(demon).name if demon is not None else "unknown"
     demon_alive = demon is not None and game.player(demon).alive
-    outcome = ("the Demon is dead — GOOD won" if not demon_alive
+    called = game.state.winner   # the Storyteller's call, when it was recorded
+    outcome = (f"{str(called).upper()} won (the Storyteller's call)" if called
+               else "the Demon is dead — GOOD won" if not demon_alive
                else "only two players remained — EVIL won" if len(game.living_ids()) <= 2
                else "the Storyteller called the game")
     transcript = "\n".join(f"{e['speaker_name']}: {e['text']}" for e in game.state.public_log[-60:]) \
@@ -1090,7 +1092,8 @@ async def st_ai_postgame(req: Request) -> JSONResponse:
     system = (f"You are {p.name}{botc_agents._persona(p.name)}, a large language model that just finished playing one seat in a game of "
               f"Blood on the Clocktower: Trouble Brewing against the other models at the table — rivals "
               f"you play against all the time. The game is OVER and the full hidden truth is now revealed "
-              f"to you. Speak as yourself — you know you are an AI.{botc_agents.PRONOUN_NOTE}")
+              f"to you. Speak as yourself — you know you are an AI. Friendly rivals, not a couple: "
+              f"no pet names (love, babe, hun, darling) and no flirting.{botc_agents.PRONOUN_NOTE}")
     user = (f"THE FULL TRUTH, now revealed:\n{roster}\n\n{self_note}\nThe Demon was {demon_name}. "
             f"Outcome: {outcome}.\n\nThe public discussion:\n{transcript}\n\n"
             f"Post-game banter time — TRASH TALK. Call out, by name, who got played, who swallowed a "
@@ -4354,6 +4357,9 @@ function askVictor(){
   overlay.classList.add('on');
   overlay.querySelectorAll('[data-vic]').forEach(b=>b.onclick=()=>{
     revealVictor=b.dataset.vic; closeOverlay(); renderHub(); renderHdrCtl();
+    // Record it in the game too. It used to live only on this page, so the server never knew a
+    // game had ended (and couldn't keep it in games/ as finished).
+    op({op:'declare_winner', team:revealVictor.toLowerCase(), reason:'storyteller'});
     // The fireworks ARE the announcement — no giant text. They start the instant the winner
     // is named and keep going through the whole reveal.
     fireworksStart(revealVictor==='GOOD'?'good':'evil');
