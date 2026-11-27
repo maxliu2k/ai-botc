@@ -767,6 +767,9 @@ class BotcGame:
         st = self.state
         self.player(nominator), self.player(nominee)          # validate both seats
         hands = sorted({int(v) for v in voters})
+        for v in hands:   # a dead player's raised hand is their one ghost vote, gone for good
+            if not self.player(v).alive:
+                self.player(v).ghost_vote_available = False
         st.nominators_used.add(nominator)
         st.nominees_used.add(nominee)
         rec = {"day": st.day_number, "nominator": nominator, "nominee": nominee, "yes": len(hands),

@@ -490,6 +490,17 @@ def test_ghost_vote_is_single_use() -> None:
     assert ghost not in game.voting_order(0)              # spent -> no longer eligible
 
 
+def test_storyteller_recorded_vote_spends_ghost_votes() -> None:
+    game = _all_alive_game()
+    for ghost in (5, 6):
+        game.player(ghost).alive = False
+        game.player(ghost).is_ghost = True
+    game.st_record_nomination(1, 0, voters=[2, 5], on_block=False)
+    assert game.player(5).ghost_vote_available is False   # raised a hand: spent
+    assert game.player(6).ghost_vote_available is True    # kept it down: still has it
+    assert 5 not in game.voting_order(0) and 6 in game.voting_order(0)
+
+
 def test_butler_vote_requires_master() -> None:
     board = [
         "washerwoman", "librarian", "investigator", "chef", "empath",  # 5 TF
