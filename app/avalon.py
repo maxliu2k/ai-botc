@@ -90,6 +90,9 @@ OPENROUTER_MODEL_BY_ALIAS = {
     "GLM": "z-ai/glm-5.3",
     "Grok": "x-ai/grok-4.7",
     "Spark": "meta/muse-spark-1.3",
+    "Astra": "openai/gpt-6.2-astra",
+    "Wonder": "meta/muse-wonder",
+    "Qwen": "qwen/qwen4-max",
     # Legacy aliases
     "GPT-4o": "openai/gpt-4o",
     "GPT-5.4": "openai/gpt-5.4",
@@ -113,6 +116,9 @@ MODEL_FULL_NAME_BY_ALIAS = {
     "GLM": "GLM 5.3",
     "Grok": "Grok 4.7",
     "Spark": "Muse Spark 1.3",
+    "Astra": "GPT-6.2 Astra",
+    "Wonder": "Muse Wonder",
+    "Qwen": "Qwen4 Max",
     "GPT-4o": "GPT-4o",
     "GPT-5.4": "GPT-5.4",
     "o3": "o3",
@@ -136,6 +142,9 @@ PROVIDER_PIN = {
     "GLM": "decart",            # ~106 tps
     "Grok": "xai",              # first-party xAI, ~95 tps
     "Spark": "meta",            # first-party Meta; sole host at launch (2026-07-09)
+    "Astra": "openai",          # first-party OpenAI (also on Vertex/Azure/Bedrock at the same price)
+    "Wonder": "meta",           # first-party Meta (the other host is Vertex)
+    "Qwen": "alibaba",          # sole host at launch (2026-11-16)
 }
 
 # Per-model reasoning effort, applied when the caller doesn't pass one explicitly.
@@ -152,7 +161,7 @@ REASONING_PIN = {
     **{_a: "low" for _a in model_registry.SHARED_MODEL_ALIASES},
     "Flash": "medium", "Pro": "medium",
     "DeepSeek": "medium", "Kimi": "medium", "GLM": "medium", "Grok": "medium",
-    "Spark": "medium",
+    "Spark": "medium", "Astra": "medium", "Wonder": "medium", "Qwen": "medium",
 }
 
 MODEL_FAMILY_BY_ALIAS = {
@@ -168,6 +177,9 @@ MODEL_FAMILY_BY_ALIAS = {
     "GLM": "Z.ai GLM",
     "Grok": "xAI Grok",
     "Spark": "Meta Muse",
+    "Astra": "OpenAI GPT",
+    "Wonder": "Meta Muse",
+    "Qwen": "Alibaba Qwen",
     "GPT-4o": "OpenAI GPT",
     "GPT-5.4": "OpenAI GPT",
     "o3": "OpenAI GPT",

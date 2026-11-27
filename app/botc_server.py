@@ -49,6 +49,7 @@ ROSTER_ALIAS: Dict[str, str] = {
     "Gemini 3.8 Flash": "Flash", "Gemini 4 Neon": "Pro",
     "DeepSeek V4 Pro 0813": "DeepSeek", "Kimi K3.1 Pro": "Kimi", "GLM 5.3": "GLM", "Grok 4.7": "Grok",
     "Muse Spark 1.3": "Spark",
+    "GPT-6.2 Astra": "Astra", "Muse Wonder": "Wonder", "Qwen4 Max": "Qwen",
     # Names before the 2026-11-26 upgrade, so older saved games still route.
     "Gemini 4 Argon": "Pro",
     "GPT-5.6 Sol": "Sol",
@@ -2535,7 +2536,7 @@ bluffbarEl.addEventListener('click',e=>{ const b=e.target.closest('[data-bluff]'
   pickRole('Set demon bluff '+(i+1),
     cid=>{ const arr=bluffs.slice(); arr[i]=cid; op({op:'set_bluffs',bluffs:arr.filter(Boolean)}); },
     r=> r.team==='minion' || r.team==='demon' || inPlay.has(r.id) || taken.has(r.id)); });
-const MODELS=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta','GPT-6.2 Sol','GPT-6.1 Terra','Claude Sonnet 5.5','Claude Opus 5.5','Claude Fable 5.2','Gemini 3.8 Flash','Gemini 4 Neon','DeepSeek V4 Pro 0813','Kimi K3.1 Pro','Muse Spark 1.3','GLM 5.3','Grok 4.7'];
+const MODELS=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta','GPT-6.2 Sol','GPT-6.1 Terra','Claude Sonnet 5.5','Claude Opus 5.5','Claude Fable 5.2','Gemini 3.8 Flash','Gemini 4 Neon','DeepSeek V4 Pro 0813','Kimi K3.1 Pro','Muse Spark 1.3','GLM 5.3','Grok 4.7','GPT-6.2 Astra','Muse Wonder','Qwen4 Max'];
 // Default: 8-player mode with the strongest models (Artificial Analysis Intelligence
 // Index, Jul 2026). The ST can change seats/count with the seat manager (key 1).
 let seatSetup=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta'];
@@ -2546,11 +2547,11 @@ const TCOL={townsfolk:'#6ba0e0',outsider:'#3fd6bf',minion:'#e2761d',demon:'#e860
 const TXTCOL={townsfolk:'#204a80',outsider:'#0b6151',minion:'#8a430a',demon:'#961c11'};
 // Short aliases — mirrors ROSTER_ALIAS in botc_server.py. Used where the full product names are
 // too long to be readable, e.g. the nomination bar.
-const ALIAS={'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cyan':'Cyan','Blue':'Blue','Purple':'Purple','Magenta':'Magenta','GPT-6.2 Sol':'Sol','GPT-6.1 Terra':'Terra','Claude Sonnet 5.5':'Sonnet','Claude Opus 5.5':'Opus','Claude Fable 5.2':'Fable','Gemini 3.8 Flash':'Flash','Gemini 4 Neon':'Pro','DeepSeek V4 Pro 0813':'DeepSeek','Kimi K3.1 Pro':'Kimi','Muse Spark 1.3':'Spark','GLM 5.3':'GLM','Grok 4.7':'Grok'};
+const ALIAS={'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cyan':'Cyan','Blue':'Blue','Purple':'Purple','Magenta':'Magenta','GPT-6.2 Sol':'Sol','GPT-6.1 Terra':'Terra','Claude Sonnet 5.5':'Sonnet','Claude Opus 5.5':'Opus','Claude Fable 5.2':'Fable','Gemini 3.8 Flash':'Flash','Gemini 4 Neon':'Pro','DeepSeek V4 Pro 0813':'DeepSeek','Kimi K3.1 Pro':'Kimi','Muse Spark 1.3':'Spark','GLM 5.3':'GLM','Grok 4.7':'Grok','GPT-6.2 Astra':'Astra','Muse Wonder':'Wonder','Qwen4 Max':'Qwen'};
 const aliasOf=nm=>ALIAS[nm]||nm||'?';
-const LOGO={'Red':'__RAINBOW_LOGO__','Orange':'__RAINBOW_LOGO__','Yellow':'__RAINBOW_LOGO__','Green':'__RAINBOW_LOGO__','Cyan':'__RAINBOW_LOGO__','Blue':'__RAINBOW_LOGO__','Purple':'__RAINBOW_LOGO__','Magenta':'__RAINBOW_LOGO__','GPT-6.2 Sol':'gpt','GPT-6.1 Terra':'gpt','Claude Sonnet 5.5':'claude','Claude Opus 5.5':'claude','Claude Fable 5.2':'claude','Gemini 3.8 Flash':'gemini','Gemini 4 Neon':'gemini','DeepSeek V4 Pro 0813':'deepseek','Kimi K3.1 Pro':'kimi','GLM 5.3':'glm','Grok 4.7':'grok','Muse Spark 1.3':'llama'};
+const LOGO={'Red':'__RAINBOW_LOGO__','Orange':'__RAINBOW_LOGO__','Yellow':'__RAINBOW_LOGO__','Green':'__RAINBOW_LOGO__','Cyan':'__RAINBOW_LOGO__','Blue':'__RAINBOW_LOGO__','Purple':'__RAINBOW_LOGO__','Magenta':'__RAINBOW_LOGO__','GPT-6.2 Sol':'gpt','GPT-6.1 Terra':'gpt','Claude Sonnet 5.5':'claude','Claude Opus 5.5':'claude','Claude Fable 5.2':'claude','Gemini 3.8 Flash':'gemini','Gemini 4 Neon':'gemini','DeepSeek V4 Pro 0813':'deepseek','Kimi K3.1 Pro':'kimi','GLM 5.3':'glm','Grok 4.7':'grok','Muse Spark 1.3':'llama','GPT-6.2 Astra':'gpt','Muse Wonder':'llama','Qwen4 Max':'qwen'};
 // Per-model accent colours (brand-tuned).
-const COLOR={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c','GPT-6.2 Sol':'#ffffff','GPT-6.1 Terra':'#ffd23b','Claude Sonnet 5.5':'#b5651d','Claude Opus 5.5':'#ff6200','Claude Fable 5.2':'#ef6a4d','Gemini 3.8 Flash':'#4285F4','Gemini 4 Neon':'#111d52','DeepSeek V4 Pro 0813':'#adefff','Kimi K3.1 Pro':'#37c24a','GLM 5.3':'#6d2342','Grok 4.7':'#000000','Muse Spark 1.3':'#e93ae9'};
+const COLOR={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c','GPT-6.2 Sol':'#ffffff','GPT-6.1 Terra':'#ffd23b','Claude Sonnet 5.5':'#b5651d','Claude Opus 5.5':'#ff6200','Claude Fable 5.2':'#ef6a4d','Gemini 3.8 Flash':'#4285F4','Gemini 4 Neon':'#111d52','DeepSeek V4 Pro 0813':'#adefff','Kimi K3.1 Pro':'#37c24a','GLM 5.3':'#6d2342','Grok 4.7':'#000000','Muse Spark 1.3':'#e93ae9','GPT-6.2 Astra':'#b19cff','Muse Wonder':'#0866ff','Qwen4 Max':'#615ced'};
 const colorOf=m=>COLOR[m]||'#7a5a3a';
 // CSS filter applied to specific provider logos (e.g. render the Claude mark near-white).
 const LOGOFILTER={claude:'saturate(0.68) brightness(1.24)', glm:'brightness(0)'};

@@ -42,6 +42,9 @@ DEFAULT_AGENT_MODELS = {
     "GLM": "z-ai/glm-5.3",
     "Grok": "x-ai/grok-4.7",
     "Spark": "meta/muse-spark-1.3",
+    "Astra": "openai/gpt-6.2-astra",
+    "Wonder": "meta/muse-wonder",
+    "Qwen": "qwen/qwen4-max",
     # --- Legacy aliases (retained: seats can still be dealt these by name) ---
     "GPT-4o": "gpt-4o",
     "GPT-5.4": "gpt-5.4",
@@ -63,6 +66,9 @@ OPENROUTER_AGENT_MODELS = {
     "GLM": "z-ai/glm-5.3",
     "Grok": "x-ai/grok-4.7",
     "Spark": "meta/muse-spark-1.3",
+    "Astra": "openai/gpt-6.2-astra",
+    "Wonder": "meta/muse-wonder",
+    "Qwen": "qwen/qwen4-max",
     "GPT-4o": "openai/gpt-4o",
     "GPT-5.4": "openai/gpt-5.4",
     "o3": "openai/o3",
@@ -73,6 +79,9 @@ OPENROUTER_AGENT_MODELS = {
 AGENT_NAMES = list(DEFAULT_AGENT_MODELS.keys())
 
 OPENROUTER_ONLY_AGENT_NAMES = {
+    "Astra",
+    "Wonder",
+    "Qwen",
     "Sol",
     "Spark",
     "Terra",

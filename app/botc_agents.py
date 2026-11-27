@@ -50,7 +50,7 @@ def _pronoun_note() -> str:
     he = [n for n, i in ids.items() if i.get("pronoun") == "he"]
     she = [n for n, i in ids.items() if i.get("pronoun") == "she"]
     colours = (f" {', '.join(he)} are he/him; {', '.join(she)} are she/her." if he or she else "")
-    return ("\nPronouns at this table: Terra, Kimi, GLM, Pro, Spark and DeepSeek are she/her; "
+    return ("\nPronouns at this table: Terra, Kimi, GLM, Pro, Spark, DeepSeek, Astra, Wonder and Qwen are she/her; "
             "Fable, Opus, Sol, Grok, Flash and Sonnet are he/him." + colours + " Use them for each other.")
 
 
