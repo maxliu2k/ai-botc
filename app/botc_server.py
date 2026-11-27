@@ -1695,6 +1695,8 @@ _INDEX_HTML = r"""<!doctype html>
   #square.dealt:not(.reveal) .token.hov-bot{ transform:perspective(560px) rotateX(13deg); }
   /* A dead player's token: dark-grey background (a layer over the parchment, under the art). */
   .token .dead-veil{ position:absolute; inset:0; z-index:1; pointer-events:none; background:radial-gradient(circle at 44% 36%, #4b4b53, #2b2b31 78%, #17171c); }
+  /* ...and purple once they've spent their one ghost vote, so the board shows who can still vote. */
+  .token .dead-veil.spent{ background:radial-gradient(circle at 44% 36%, #6e4596, #45265f 78%, #2a1440); }
   .token .ic{ position:relative; z-index:2; }
   .token.empty{ background:radial-gradient(circle at 44% 36%, #efe3c6, #b49b6a); border-color:#8a6a4a; border-style:dashed; }
   .token.facedown{ background:radial-gradient(circle at 44% 36%, #d9c8a6, #a98f66 76%); border-color:#6a5030; } .token.facedown .back{ color:#6a4a2a; font-size:26px; }
@@ -2904,7 +2906,7 @@ function layoutCircle(){
     const dead=s.alive?'':' dead';
     // Dead player: a dark-grey layer over the token (revealed/vanished at the flip's edge-on point).
     let deadVeil='';
-    if(!s.alive) deadVeil=`<div class="dead-veil${an&&an.type==='kill'?' reveal':''}"></div>`;   // dead: grey background
+    if(!s.alive) deadVeil=`<div class="dead-veil${s.ghost_vote===false?' spent':''}${an&&an.type==='kill'?' reveal':''}"></div>`;   // dead: grey; purple once the ghost vote is spent
     else if(an&&an.type==='revive') deadVeil=`<div class="dead-veil vanish"></div>`;              // revived: old grey fades off mid-flip
     // A token still in the air has no chip yet — drop exactly ONE match, so placing a second copy
     // of something the seat already holds still shows the first.
