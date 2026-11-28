@@ -152,7 +152,9 @@ PROVIDER_PIN = {
 # thinking-token budget on xAI or OpenRouter and reasoning can't be turned off, so this is the
 # only lever below "low". Replaying its hardest Day-3 turn (2026-11-27): 6.3k thinking tokens at
 # "medium", 2.3-3.5k at "low", 380-680 at "low" with these two lines, and the replies were as good.
-THINK_BRIEF_ALIASES = {"Grok"}
+# Applied to every seat since (2026-11-27): it only bites on the ones that overthink; the ones
+# already thinking little are unaffected, and it keeps the table's thinking roughly level.
+THINK_BRIEF_ALIASES = set(OPENROUTER_MODEL_BY_ALIAS)
 _THINK_BRIEF_SYSTEM = (
     "\n\nTHINKING BUDGET: keep your hidden thinking short, a few sentences at most. Decide what you "
     "want to say or do and do it. Don't re-derive the whole game, enumerate every possible world, or "
