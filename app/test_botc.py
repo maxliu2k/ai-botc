@@ -1130,6 +1130,32 @@ def test_votes_are_simultaneous() -> None:
     assert sum(votes.values()) == sum(1 for s in order if s % 2 == 0)
 
 
+
+def test_cache_breakpoints_rebuild_the_prompt_exactly():
+    """Claude/Gemini prompts are cut into cacheable blocks; joined back they must be the same text,
+    and the blocks before the cut must not change as the log grows (or the cache never hits)."""
+    from app import avalon
+    sys_p = "rules"
+    def turn(n):
+        log = "\n".join(f"line {i}" for i in range(n))
+        return f"EVERYTHING YOU HAVE SEEN AND SAID THIS GAME:\n{log}{avalon.LOG_END_MARKER}\n{{}}\n\nask"
+    prev = None
+    for n in range(0, 47):
+        msgs = avalon._chat_messages("Sonnet", sys_p, turn(n))
+        assert msgs[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+        user = msgs[1]["content"]
+        if isinstance(user, str):
+            assert user == turn(n)
+            continue
+        assert "".join(b["text"] for b in user) == turn(n)
+        marked = [i for i, b in enumerate(user) if "cache_control" in b]
+        assert marked == [len(user) - 2]                      # last complete chunk, never the live tail
+        if prev:                                              # earlier chunks are byte-identical turn to turn
+            assert [b["text"] for b in user[:len(prev) - 1]] == [b["text"] for b in prev[:-1]]
+        prev = user
+    plain = avalon._chat_messages("Grok", sys_p, turn(30))    # self-caching providers: untouched
+    assert plain[1]["content"] == turn(30) and plain[0]["content"] == sys_p
+
 if __name__ == "__main__":
     test_default_distribution_10()
     test_every_player_count_setup_is_legal()

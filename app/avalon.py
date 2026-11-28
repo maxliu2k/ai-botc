@@ -170,6 +170,37 @@ def _think_brief(alias: str, system_prompt: str, user_prompt: str):
     return system_prompt + _THINK_BRIEF_SYSTEM, user_prompt + _THINK_BRIEF_TAIL
 
 
+# Prompt caching. OpenAI, DeepSeek, Grok, Kimi and GLM cache a repeated prefix on their own.
+# Anthropic caches nothing unless the request marks breakpoints, and Gemini 3.x on AI Studio
+# showed no implicit hits in our games, so these seats get explicit ones. A seat's prompt is
+# system (fixed all game) + its log (grows only at the end) + the board and the ask (new every
+# turn). A provider only matches a cached prefix at a content-block boundary, and the old log's
+# end falls mid-block once the log has grown, so the log is cut into fixed LOG_CHUNK_LINES-line
+# blocks and the breakpoint goes on the last complete one: next turn those blocks are unchanged
+# and are read back from cache (Anthropic looks back ~20 blocks for an earlier breakpoint).
+CACHE_HINT_ALIASES = {"Sonnet", "Opus", "Fable", "Flash", "Pro"}
+LOG_END_MARKER = "\n\nTHE BOARD RIGHT NOW:"      # botc_agents._seat_turn puts this after the log
+LOG_CHUNK_LINES = 10
+_EPHEMERAL = {"type": "ephemeral"}
+
+
+def _chat_messages(alias: str, system_prompt: str, user_prompt: str) -> List[Dict[str, Any]]:
+    if alias not in CACHE_HINT_ALIASES:
+        return [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
+    system = [{"type": "text", "text": system_prompt, "cache_control": _EPHEMERAL}]
+    head, sep, rest = user_prompt.partition(LOG_END_MARKER)
+    lines = head.split("\n") if sep else []
+    full = (len(lines) - 1) // LOG_CHUNK_LINES * LOG_CHUNK_LINES   # leave >=1 line after the cut
+    if not full:
+        return [{"role": "system", "content": system}, {"role": "user", "content": user_prompt}]
+    # Every block keeps its own newlines, so the blocks join back into exactly user_prompt.
+    blocks = [{"type": "text", "text": "\n".join(lines[i:i + LOG_CHUNK_LINES]) + "\n"}
+              for i in range(0, full, LOG_CHUNK_LINES)]
+    blocks[-1]["cache_control"] = _EPHEMERAL
+    blocks.append({"type": "text", "text": "\n".join(lines[full:]) + sep + rest})
+    return [{"role": "system", "content": system}, {"role": "user", "content": blocks}]
+
+
 # Per-model reasoning effort, applied when the caller doesn't pass one explicitly.
 # Whole roster at "medium": social deduction genuinely rewards thinking — tracking claims,
 # spotting a contradiction three days old, planning a bluff — and "low" was leaving real play
@@ -830,17 +861,19 @@ async def _call_model_text_once(
         LOGGER.info("Calling model alias=%s provider=openrouter model=%s max_tokens=%s temperature=%.2f", alias, model, max_tokens, temperature)
         client = _openrouter_client()
         user_content: Any
+        messages = _chat_messages(alias, system_prompt, user_prompt)
         if cached_prefix_text:
             # OpenRouter forwards Anthropic-style cache hints for compatible providers.
             user_content = [
                 {"type": "text", "text": str(cached_prefix_text), "cache_control": {"type": "ephemeral"}},
                 {"type": "text", "text": user_prompt},
             ]
+            messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}]
         else:
             user_content = user_prompt
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}],
+            "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
@@ -1014,7 +1047,7 @@ async def stream_model_text(
     sys_p, user_p = _think_brief(alias, system_prompt, user_prompt)   # _fallback adds its own
     create_kwargs: Dict[str, Any] = {
         "model": model,
-        "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}],
+        "messages": _chat_messages(alias, sys_p, user_p),
         "temperature": temperature, "max_tokens": max_tokens, "stream": True,
         "stream_options": {"include_usage": True},   # final chunk carries tokens + $ cost
     }

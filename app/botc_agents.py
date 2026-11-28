@@ -472,8 +472,8 @@ def _seat_status(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
 def _seat_turn(game: "botc.BotcGame", player_id: int, ask: str) -> str:
     """One turn's user message. The log grows only at its end, so everything up to the last
     turn's end is served from the provider's cache; only what follows it is new."""
-    return (f"EVERYTHING YOU HAVE SEEN AND SAID THIS GAME:\n{game.seat_log(player_id) or '(nothing yet)'}\n\n"
-            f"THE BOARD RIGHT NOW:\n{json.dumps(_seat_status(game, player_id), ensure_ascii=False)}\n\n{ask}")
+    return (f"EVERYTHING YOU HAVE SEEN AND SAID THIS GAME:\n{game.seat_log(player_id) or '(nothing yet)'}"
+            f"{avalon.LOG_END_MARKER}\n{json.dumps(_seat_status(game, player_id), ensure_ascii=False)}\n\n{ask}")
 
 
 class LLMDayAgent(botc.DayAgent):
