@@ -1792,13 +1792,12 @@ _INDEX_HTML = r"""<!doctype html>
     filter:drop-shadow(0 2px 3px rgba(0,0,0,.55)); }
   #square .token.anim-face .votehand{ animation:swapIn .9s linear var(--dd,0ms) both; }
   #square .token.anim-unface .votehand{ animation:swapOut .9s linear var(--dd,0ms) both; }
-  /* When the needle reaches a raised hand it doesn't simply vanish — it screws down into a point and
-     the tally comes back out of that same point still turning the same way, so the two read as one
-     motion rather than a swap. They are separate elements, so the handoff is pure timing: voteStamp's
-     delay picks up where handSpiral ends and both sit at scale 0 there, which is what hides the seam.
-     Both must turn the same way round or the illusion breaks. */
-  @keyframes handSpiral{ 0%{ transform:rotate(0deg) scale(1); } 100%{ transform:rotate(360deg) scale(0); } }
-  .token .votehand.spiral{ animation:handSpiral .2s ease-in both; }
+  /* When the needle reaches a raised hand, the flag shrinks and fades out while the tally grows and
+     fades in on the same spot: a cross-fade, no spin (the old screw-down-and-spin-out looked off).
+     They're separate elements, so the overlap is pure timing: voteStamp's delay starts it partway
+     through this. */
+  @keyframes handSpiral{ 0%{ transform:scale(1); opacity:1; } 100%{ transform:scale(.55); opacity:0; } }
+  .token .votehand.spiral{ animation:handSpiral .22s ease-in both; }
   .token .dead-veil.reveal{ animation:swapIn .9s linear both; }   /* grey appears at the flip's edge-on point (on death) */
   .token .dead-veil.vanish{ animation:swapOut .9s linear both; }  /* old grey disappears there on revive */
   /* The outgoing face on a character change: the old art AND its old curved name together, laid over
@@ -2089,18 +2088,16 @@ _INDEX_HTML = r"""<!doctype html>
     display:flex; align-items:center; justify-content:center;
     font:700 calc(60px*var(--sc,1))/1 var(--serif); letter-spacing:.5px;   /* same face as the token names */
     padding-bottom:calc(8px*var(--sc,1)); }
-  /* The tally spins up out of nothing rather than being stamped on, so the eye catches which token
-     was just counted. Positioning lives on the `translate` property (see tft), leaving `transform`
-     free for this — the two would otherwise fight over the same property. Duration is kept under
-     SWEEP_MS so it finishes before the next hop re-renders the number static. */
+  /* The tally grows and fades in, with a slight overshoot, so the eye catches which token was just
+     counted. Positioning lives on the `translate` property (see tft), leaving `transform` free for
+     this — the two would otherwise fight over the same property. Duration is kept under SWEEP_MS so
+     it finishes before the next hop re-renders the number static. */
   @keyframes voteStamp{
-    0%  { transform:rotate(-450deg) scale(0); opacity:0; }
-    55% { opacity:1; }
-    100%{ transform:rotate(0deg) scale(1); opacity:1; } }
-  /* The delay is the handoff: it starts as handSpiral finishes screwing the raised hand down into a
-     point, so the number appears to come back out of that same point. `both` is what keeps it
-     invisible (scale 0) through the delay instead of sitting there waiting. */
-  .votemark.stamp{ animation:voteStamp .28s cubic-bezier(.2,.75,.3,1.25) .18s both; }
+    0%  { transform:scale(.6); opacity:0; }
+    100%{ transform:scale(1); opacity:1; } }
+  /* The delay overlaps the flag's fade-out, so the two cross-fade rather than leaving a blank beat.
+     `both` keeps the number hidden through the delay instead of sitting there waiting. */
+  .votemark.stamp{ animation:voteStamp .26s cubic-bezier(.2,.75,.3,1.25) .1s both; }
   /* On the flip back it leaves at the edge-on instant, like the role arriving underneath it. */
   .votemark.fade{ animation:swapOut .9s linear var(--dd,0ms) both; }
   /* Bloom. The glyph core is pushed near-white so it reads as emitting light rather than just being
@@ -2984,7 +2981,7 @@ function layoutCircle(){
         +`<text font-size="9" style="fill:${otxt}"><textPath href="#oarc${seat}" startOffset="50%" text-anchor="middle">${onm}</textPath></text></svg></div>`;
     }
     // The raised hand, drawn on the blank face. Only for a vote that hasn't been counted yet — the
-    // instant the needle counts it, it spirals away into the tally, so it gets exactly one more
+    // instant the needle counts it, it fades out into the tally, so it gets exactly one more
     // render (carrying .spiral) and then never again. During the flip back the nomination is already
     // gone, so both the hand-up state and whether it had been counted ride on the anim itself.
     let handUp=false;
@@ -3029,7 +3026,7 @@ function layoutCircle(){
   renderHands();
   updateFire();    // the centre burns hotter as the game closes in
   pendingAnim={};  // animations are one-shot; consumed by this render
-  if(nomination) nomination.freshMark=null;   // ditto the tally's spin-in
+  if(nomination) nomination.freshMark=null;   // ditto the tally's fade-in
   paintSeatStates();   // this render replaced the avatars — re-apply waiting/speaking state
 }
 
