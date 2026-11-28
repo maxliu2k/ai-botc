@@ -46,19 +46,18 @@ LOGGER = logging.getLogger("botc.server")
 ROSTER_ALIAS: Dict[str, str] = {
     "GPT-6.2 Sol": "Sol", "GPT-6.1 Terra": "Terra",
     "Claude Sonnet 5.5": "Sonnet", "Claude Opus 5.5": "Opus", "Claude Fable 5.2": "Fable",
-    "Gemini 3.8 Flash": "Flash", "Gemini 4 Neon": "Pro",
+    "Gemini 3.8 Flash": "Flash", "Gemini 3.1 Pro (Preview)": "Pro",
     "DeepSeek V4 Pro 0813": "DeepSeek", "Kimi K3.1 Pro": "Kimi", "GLM 5.3": "GLM", "Grok 4.7": "Grok",
     "Muse Spark 1.3": "Spark",
     "GPT-6.2 Astra": "Astra", "Muse Wonder": "Wonder", "Qwen4 Max": "Qwen",
     # Names before the 2026-11-26 upgrade, so older saved games still route.
-    "Gemini 4 Argon": "Pro",
+    "Gemini 4 Argon": "Pro", "Gemini 4 Neon": "Pro",
     "GPT-5.6 Sol": "Sol",
     "GPT-5.6 Terra": "Terra",
     "Claude Sonnet 5": "Sonnet",
     "Claude Opus 5": "Opus",
     "Claude Fable 5": "Fable",
     "Gemini 3.6 Flash": "Flash",
-    "Gemini 3.1 Pro (Preview)": "Pro",
     "DeepSeek V4 Pro": "DeepSeek",
     "Kimi K3": "Kimi",
     "GLM 5.2": "GLM",
@@ -289,7 +288,7 @@ ROSTER_ALIAS.update({"Red": "Red", "Orange": "Orange", "Yellow": "Yellow", "Gree
 # 11 AIs by default; Trouble Brewing supports 5..15 seats.
 DEFAULT_SEATS: List[str] = ["GPT-6.2 Sol", "GPT-6.1 Terra", "Claude Sonnet 5.5",
                             "Claude Opus 5.5", "Claude Fable 5.2", "Gemini 3.8 Flash",
-                            "Gemini 4 Neon", "DeepSeek V4 Pro 0813", "Kimi K3.1 Pro", "Muse Spark 1.3",
+                            "Gemini 3.1 Pro (Preview)", "DeepSeek V4 Pro 0813", "Kimi K3.1 Pro", "Muse Spark 1.3",
                             "GLM 5.3", "Grok 4.7"]
 
 # --------------------------------------------------------------------------
@@ -574,7 +573,7 @@ async def _stream_text(seat: int, kind: str, alias: str, system: str, user: str,
         text = await asyncio.wait_for(
             avalon.stream_model_text(alias, system, user, on_delta,
                                      max_tokens=max_tokens, temperature=temperature),
-            timeout=_TALK_CALL_TIMEOUT)
+            timeout=_turn_timeout(alias))
     except Exception as exc:
         emit_transient("thinking", seat=seat, active=False)
         if started[0]:
@@ -879,7 +878,7 @@ async def st_chat(req: Request) -> JSONResponse:
     alias, system, user = _AI_DAY.chat_prompt(game, seat, message)
     try:
         reply = await _stream_text(seat, "chat", alias, system, user,
-                                   max_tokens=1800, temperature=0.7, persist=False)
+                                   max_tokens=4000, temperature=0.7, persist=False)
     except Exception as exc:  # no fallback — surface the real failure
         LOGGER.exception("ST chat call failed (alias=%s)", alias)
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
@@ -925,7 +924,7 @@ async def st_ai_speak(req: Request) -> JSONResponse:
             f"{context} Speak in your own voice to the whole town — this is said aloud at the "
             f"table. 1-3 sentences, plain text — no quotes, no JSON."))
     try:
-        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=1800, temperature=0.6)
+        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=4000, temperature=0.6)
     except Exception as exc:  # no fallback — surface the real model failure
         LOGGER.exception("AI speak failed (seat=%s)", seat)
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
@@ -952,7 +951,7 @@ async def st_ai_nominate(req: Request) -> JSONResponse:
         return JSONResponse({"error": "a dead player cannot nominate"}, status_code=400)
     alias, system, user = _AI_DAY.nominate_prompt(game, seat)
     try:
-        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=1800, temperature=0.6)
+        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=4000, temperature=0.6)
     except Exception as exc:
         LOGGER.exception("AI nominate failed (seat=%s)", seat)
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
@@ -1054,7 +1053,7 @@ async def st_ai_night(req: Request) -> JSONResponse:
     action, legal, n = spec
     alias, system, user = _AI_NIGHT.night_prompt(game, seat, action, legal)
     try:
-        text = await _stream_text(seat, "night", alias, system, user, max_tokens=1400, temperature=0.6,
+        text = await _stream_text(seat, "night", alias, system, user, max_tokens=4000, temperature=0.6,
                                   extra={"role": game.player(seat).believed_character})
     except Exception as exc:
         LOGGER.exception("AI night action failed (seat=%s action=%s)", seat, action)
@@ -1151,6 +1150,13 @@ async def st_seat_log(seat: int) -> JSONResponse:
 # otherwise freeze the whole phase forever.  Fast turns (picks/talks) get a tight
 # ceiling.
 _TALK_CALL_TIMEOUT = float(os.environ.get('BOTC_TALK_TIMEOUT', '90'))
+# Grok 4.7 can't have its reasoning turned off or budgeted, and on a tangled seat it still ran
+# 87s at "minimal" (2026-11-27 replay), so 90s cut off answers it was about to give.
+_SLOW_ALIAS_TIMEOUT = {"Grok": 180.0}
+
+
+def _turn_timeout(alias: str) -> float:
+    return max(_TALK_CALL_TIMEOUT, _SLOW_ALIAS_TIMEOUT.get(alias, 0.0))
 
 
 
@@ -1163,7 +1169,8 @@ class _WhisperSeats(botc.DayAgent):
 
     async def act(self, game: "botc.BotcGame", player_id: int, request: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            return await _ai_call(player_id, _AI_DAY.act(game, player_id, request), _TALK_CALL_TIMEOUT, what="talk")
+            return await _ai_call(player_id, _AI_DAY.act(game, player_id, request),
+                                  _turn_timeout(game.player(player_id).model_alias), what="talk")
         except Exception as exc:   # incl. timeout: this seat just doesn't whisper this round
             LOGGER.exception("whisper failed seat=%s", player_id)
             emit("ai_error", where="whisper", seat=player_id, message=f"{type(exc).__name__}: {exc}")
@@ -1220,7 +1227,7 @@ async def _run_dawn_words(game: "botc.BotcGame", seats: List[int]) -> None:
                     "playing with all game — not like an assistant writing a summary. "
                     "1-3 sentences, plain text — no quotes, no JSON."))
                 text = await _stream_text(seat, "speak", alias, system, user,
-                                          max_tokens=1800, temperature=0.7)
+                                          max_tokens=4000, temperature=0.7)
             except Exception as exc:   # one broken seat must not abort the dawn
                 LOGGER.exception("dawn words failed seat=%s", seat)
                 emit("ai_error", where="dawn", seat=seat, message=f"{type(exc).__name__}: {exc}")
@@ -1338,7 +1345,7 @@ async def st_ai_discussion_next(req: Request) -> JSONResponse:
     d["turn"] += 1
     try:
         alias, system, user = _AI_DAY.speak_prompt(game, seat, progress=(square.round_no, square.rounds))
-        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=1800, temperature=0.6, may_pass=True)
+        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=4000, temperature=0.6, may_pass=True)
     except Exception as exc:
         LOGGER.exception("discussion speak failed seat=%s", seat)
         emit("ai_error", where="discussion", seat=seat, message=f"{type(exc).__name__}: {exc}")
@@ -2536,7 +2543,7 @@ bluffbarEl.addEventListener('click',e=>{ const b=e.target.closest('[data-bluff]'
   pickRole('Set demon bluff '+(i+1),
     cid=>{ const arr=bluffs.slice(); arr[i]=cid; op({op:'set_bluffs',bluffs:arr.filter(Boolean)}); },
     r=> r.team==='minion' || r.team==='demon' || inPlay.has(r.id) || taken.has(r.id)); });
-const MODELS=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta','GPT-6.2 Sol','GPT-6.1 Terra','Claude Sonnet 5.5','Claude Opus 5.5','Claude Fable 5.2','Gemini 3.8 Flash','Gemini 4 Neon','DeepSeek V4 Pro 0813','Kimi K3.1 Pro','Muse Spark 1.3','GLM 5.3','Grok 4.7','GPT-6.2 Astra','Muse Wonder','Qwen4 Max'];
+const MODELS=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta','GPT-6.2 Sol','GPT-6.1 Terra','Claude Sonnet 5.5','Claude Opus 5.5','Claude Fable 5.2','Gemini 3.8 Flash','Gemini 3.1 Pro (Preview)','DeepSeek V4 Pro 0813','Kimi K3.1 Pro','Muse Spark 1.3','GLM 5.3','Grok 4.7','GPT-6.2 Astra','Muse Wonder','Qwen4 Max'];
 // Default: 8-player mode with the strongest models (Artificial Analysis Intelligence
 // Index, Jul 2026). The ST can change seats/count with the seat manager (key 1).
 let seatSetup=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta'];
@@ -2547,16 +2554,16 @@ const TCOL={townsfolk:'#6ba0e0',outsider:'#3fd6bf',minion:'#e2761d',demon:'#e860
 const TXTCOL={townsfolk:'#204a80',outsider:'#0b6151',minion:'#8a430a',demon:'#961c11'};
 // Short aliases — mirrors ROSTER_ALIAS in botc_server.py. Used where the full product names are
 // too long to be readable, e.g. the nomination bar.
-const ALIAS={'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cyan':'Cyan','Blue':'Blue','Purple':'Purple','Magenta':'Magenta','GPT-6.2 Sol':'Sol','GPT-6.1 Terra':'Terra','Claude Sonnet 5.5':'Sonnet','Claude Opus 5.5':'Opus','Claude Fable 5.2':'Fable','Gemini 3.8 Flash':'Flash','Gemini 4 Neon':'Pro','DeepSeek V4 Pro 0813':'DeepSeek','Kimi K3.1 Pro':'Kimi','Muse Spark 1.3':'Spark','GLM 5.3':'GLM','Grok 4.7':'Grok','GPT-6.2 Astra':'Astra','Muse Wonder':'Wonder','Qwen4 Max':'Qwen'};
+const ALIAS={'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cyan':'Cyan','Blue':'Blue','Purple':'Purple','Magenta':'Magenta','GPT-6.2 Sol':'Sol','GPT-6.1 Terra':'Terra','Claude Sonnet 5.5':'Sonnet','Claude Opus 5.5':'Opus','Claude Fable 5.2':'Fable','Gemini 3.8 Flash':'Flash','Gemini 3.1 Pro (Preview)':'Pro','DeepSeek V4 Pro 0813':'DeepSeek','Kimi K3.1 Pro':'Kimi','Muse Spark 1.3':'Spark','GLM 5.3':'GLM','Grok 4.7':'Grok','GPT-6.2 Astra':'Astra','Muse Wonder':'Wonder','Qwen4 Max':'Qwen'};
 const aliasOf=nm=>ALIAS[nm]||nm||'?';
-const LOGO={'Red':'__RAINBOW_LOGO__','Orange':'__RAINBOW_LOGO__','Yellow':'__RAINBOW_LOGO__','Green':'__RAINBOW_LOGO__','Cyan':'__RAINBOW_LOGO__','Blue':'__RAINBOW_LOGO__','Purple':'__RAINBOW_LOGO__','Magenta':'__RAINBOW_LOGO__','GPT-6.2 Sol':'gpt','GPT-6.1 Terra':'gpt','Claude Sonnet 5.5':'claude','Claude Opus 5.5':'claude','Claude Fable 5.2':'claude','Gemini 3.8 Flash':'gemini','Gemini 4 Neon':'gemini','DeepSeek V4 Pro 0813':'deepseek','Kimi K3.1 Pro':'kimi','GLM 5.3':'glm','Grok 4.7':'grok','Muse Spark 1.3':'llama','GPT-6.2 Astra':'gpt','Muse Wonder':'llama','Qwen4 Max':'qwen'};
+const LOGO={'Red':'__RAINBOW_LOGO__','Orange':'__RAINBOW_LOGO__','Yellow':'__RAINBOW_LOGO__','Green':'__RAINBOW_LOGO__','Cyan':'__RAINBOW_LOGO__','Blue':'__RAINBOW_LOGO__','Purple':'__RAINBOW_LOGO__','Magenta':'__RAINBOW_LOGO__','GPT-6.2 Sol':'gpt','GPT-6.1 Terra':'gpt','Claude Sonnet 5.5':'claude','Claude Opus 5.5':'claude','Claude Fable 5.2':'claude','Gemini 3.8 Flash':'gemini','Gemini 3.1 Pro (Preview)':'gemini','DeepSeek V4 Pro 0813':'deepseek','Kimi K3.1 Pro':'kimi','GLM 5.3':'glm','Grok 4.7':'grok','Muse Spark 1.3':'llama','GPT-6.2 Astra':'gpt','Muse Wonder':'llama','Qwen4 Max':'qwen'};
 // Per-model accent colours (brand-tuned).
-const COLOR={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c','GPT-6.2 Sol':'#ffffff','GPT-6.1 Terra':'#ffd23b','Claude Sonnet 5.5':'#b5651d','Claude Opus 5.5':'#ff6200','Claude Fable 5.2':'#ef6a4d','Gemini 3.8 Flash':'#4285F4','Gemini 4 Neon':'#111d52','DeepSeek V4 Pro 0813':'#adefff','Kimi K3.1 Pro':'#37c24a','GLM 5.3':'#6d2342','Grok 4.7':'#000000','Muse Spark 1.3':'#e93ae9','GPT-6.2 Astra':'#b19cff','Muse Wonder':'#0866ff','Qwen4 Max':'#615ced'};
+const COLOR={'Red':'#e6314a','Orange':'#ef7f1a','Yellow':'#e3c317','Green':'#3aad4e','Cyan':'#17aebc','Blue':'#3070d4','Purple':'#8b3fd4','Magenta':'#d6339c','GPT-6.2 Sol':'#ffffff','GPT-6.1 Terra':'#ffd23b','Claude Sonnet 5.5':'#b5651d','Claude Opus 5.5':'#ff6200','Claude Fable 5.2':'#ef6a4d','Gemini 3.8 Flash':'#4285F4','Gemini 3.1 Pro (Preview)':'#111d52','DeepSeek V4 Pro 0813':'#adefff','Kimi K3.1 Pro':'#37c24a','GLM 5.3':'#6d2342','Grok 4.7':'#000000','Muse Spark 1.3':'#e93ae9','GPT-6.2 Astra':'#b19cff','Muse Wonder':'#0866ff','Qwen4 Max':'#615ced'};
 const colorOf=m=>COLOR[m]||'#7a5a3a';
 // CSS filter applied to specific provider logos (e.g. render the Claude mark near-white).
 const LOGOFILTER={claude:'saturate(0.68) brightness(1.24)', glm:'brightness(0)'};
 // Nametag text colour — usually the model colour, but overridden where that colour is unreadable on the dark panel.
-const LABELCOL={'Grok 4.7':'#ffffff','Gemini 4 Neon':'#6f8ae0','GLM 5.3':'#c46a86'};
+const LABELCOL={'Grok 4.7':'#ffffff','Gemini 3.1 Pro (Preview)':'#6f8ae0','GLM 5.3':'#c46a86'};
 const labelColorOf=m=>LABELCOL[m]||colorOf(m);
 // Symmetrical idle ornament for the town-square centre (concentric circles + diamonds).
 let seats={}, grimoire=null, refData=null, reminderTokens=[], bluffs=[], redHerring=null, tokensAvail=[], lastPhase={phase:''};

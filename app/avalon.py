@@ -84,7 +84,7 @@ OPENROUTER_MODEL_BY_ALIAS = {
     "Opus": "anthropic/claude-opus-5.5",
     "Fable": "anthropic/claude-fable-5.2",
     "Flash": "google/gemini-3.8-flash",
-    "Pro": "google/gemini-4-neon",
+    "Pro": "google/gemini-3.1-pro-preview",
     "DeepSeek": "deepseek/deepseek-v4-pro-0813",
     "Kimi": "moonshotai/kimi-k3.1-pro",
     "GLM": "z-ai/glm-5.3",
@@ -110,7 +110,7 @@ MODEL_FULL_NAME_BY_ALIAS = {
     "Opus": "Claude Opus 5.5",
     "Fable": "Claude Fable 5.2",
     "Flash": "Gemini 3.8 Flash",
-    "Pro": "Gemini 4 Neon",
+    "Pro": "Gemini 3.1 Pro (Preview)",
     "DeepSeek": "DeepSeek V4 Pro 0813",
     "Kimi": "Kimi K3.1 Pro",
     "GLM": "GLM 5.3",
@@ -160,7 +160,12 @@ REASONING_PIN = {
     # returns an EMPTY string -- measured: 120 tokens produced 0 characters.
     **{_a: "low" for _a in model_registry.SHARED_MODEL_ALIASES},
     "Flash": "medium", "Pro": "medium",
-    "DeepSeek": "medium", "Kimi": "medium", "GLM": "medium", "Grok": "medium",
+    "DeepSeek": "medium", "Kimi": "medium", "GLM": "medium",
+    # Grok 4.7 overthinks badly and ignores max_tokens for reasoning: replaying a Day-3 speak
+    # turn (2026-11-27) took 128s / 7.3k reasoning tokens at "medium" and 80s at "low", past the
+    # 90s turn timeout. "minimal" did it in 33s / 1.8k. Reasoning can't be turned off on it, and
+    # a reasoning token budget is ignored (157s / 9k).
+    "Grok": "minimal",
     "Spark": "medium", "Astra": "medium", "Wonder": "medium", "Qwen": "medium",
 }
 
@@ -1063,7 +1068,9 @@ async def call_model_json(
         # Stabilize structured JSON output for slower/long-reasoning models.
         effective_temperature = min(effective_temperature, 0.15)
     if alias == "Pro":
-        effective_max_tokens = max_tokens
+        # Gemini Pro thinks ~1.5k tokens even for a one-line answer and the thinking shares this
+        # budget, so a 700-token vote call came back cut off mid-JSON and burned retries.
+        effective_max_tokens = max(max_tokens, 4000)
     elif alias == "o3":
         effective_max_tokens = 2400
     elif alias == "GLM":
