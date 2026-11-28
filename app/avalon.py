@@ -147,6 +147,27 @@ PROVIDER_PIN = {
     "Qwen": "alibaba",          # sole host at launch (2026-11-16)
 }
 
+# Models that overthink and can't be capped any other way get told to think briefly, in the
+# system prompt and again at the end of the request (where it's obeyed best). Grok 4.7 has no
+# thinking-token budget on xAI or OpenRouter and reasoning can't be turned off, so this is the
+# only lever below "low". Replaying its hardest Day-3 turn (2026-11-27): 6.3k thinking tokens at
+# "medium", 2.3-3.5k at "low", 380-680 at "low" with these two lines, and the replies were as good.
+THINK_BRIEF_ALIASES = {"Grok"}
+_THINK_BRIEF_SYSTEM = (
+    "\n\nTHINKING BUDGET: keep your hidden thinking short, a few sentences at most. Decide what you "
+    "want to say or do and do it. Don't re-derive the whole game, enumerate every possible world, or "
+    "re-check every claim before answering: real players act on instinct.")
+_THINK_BRIEF_TAIL = (
+    "\n\nBefore you answer: keep your hidden thinking under 300 tokens. One or two quick thoughts, "
+    "then answer. You are not solving the whole game this turn.")
+
+
+def _think_brief(alias: str, system_prompt: str, user_prompt: str):
+    if alias not in THINK_BRIEF_ALIASES:
+        return system_prompt, user_prompt
+    return system_prompt + _THINK_BRIEF_SYSTEM, user_prompt + _THINK_BRIEF_TAIL
+
+
 # Per-model reasoning effort, applied when the caller doesn't pass one explicitly.
 # Whole roster at "medium": social deduction genuinely rewards thinking — tracking claims,
 # spotting a contradiction three days old, planning a bluff — and "low" was leaving real play
@@ -161,11 +182,10 @@ REASONING_PIN = {
     **{_a: "low" for _a in model_registry.SHARED_MODEL_ALIASES},
     "Flash": "medium", "Pro": "medium",
     "DeepSeek": "medium", "Kimi": "medium", "GLM": "medium",
-    # Grok 4.7 overthinks badly and ignores max_tokens for reasoning: replaying a Day-3 speak
-    # turn (2026-11-27) took 128s / 7.3k reasoning tokens at "medium" and 80s at "low", past the
-    # 90s turn timeout. "minimal" did it in 33s / 1.8k. Reasoning can't be turned off on it, and
-    # a reasoning token budget is ignored (157s / 9k).
-    "Grok": "minimal",
+    # Grok 4.7 overthinks and ignores max_tokens for reasoning: a Day-3 speak turn (2026-11-27)
+    # took 128s / 7.3k reasoning tokens at "medium", past the 90s turn timeout. "low" is the lowest
+    # level grok-4.7 accepts ("minimal" isn't one of them); THINK_BRIEF_ALIASES does the rest.
+    "Grok": "low",
     "Spark": "medium", "Astra": "medium", "Wonder": "medium", "Qwen": "medium",
 }
 
@@ -800,6 +820,7 @@ async def _call_model_text_once(
     gemini_thinking_budget: Optional[int] = None,
 ) -> str:
     model = model_registry.DEFAULT_AGENT_MODELS[alias]
+    system_prompt, user_prompt = _think_brief(alias, system_prompt, user_prompt)
     if alias in model_registry.OPENROUTER_ONLY_AGENT_NAMES and not _use_openrouter_for_llms():
         raise RuntimeError(f"{alias} is configured as an OpenRouter-only model. Set OPENROUTER_API_KEY or add keys/openkey.txt.")
     if _use_openrouter_for_llms():
@@ -988,9 +1009,10 @@ async def stream_model_text(
     model = OPENROUTER_MODEL_BY_ALIAS.get(alias, model)
     LOGGER.info("Streaming model alias=%s provider=openrouter model=%s max_tokens=%s", alias, model, max_tokens)
     client = _openrouter_client()
+    sys_p, user_p = _think_brief(alias, system_prompt, user_prompt)   # _fallback adds its own
     create_kwargs: Dict[str, Any] = {
         "model": model,
-        "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+        "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}],
         "temperature": temperature, "max_tokens": max_tokens, "stream": True,
         "stream_options": {"include_usage": True},   # final chunk carries tokens + $ cost
     }
