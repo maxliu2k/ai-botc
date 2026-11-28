@@ -1792,12 +1792,12 @@ _INDEX_HTML = r"""<!doctype html>
     filter:drop-shadow(0 2px 3px rgba(0,0,0,.55)); }
   #square .token.anim-face .votehand{ animation:swapIn .9s linear var(--dd,0ms) both; }
   #square .token.anim-unface .votehand{ animation:swapOut .9s linear var(--dd,0ms) both; }
-  /* When the needle reaches a raised hand, the flag shrinks and fades out while the tally grows and
-     fades in on the same spot: a cross-fade, no spin (the old screw-down-and-spin-out looked off).
-     They're separate elements, so the overlap is pure timing: voteStamp's delay starts it partway
-     through this. */
-  @keyframes handSpiral{ 0%{ transform:scale(1); opacity:1; } 100%{ transform:scale(.55); opacity:0; } }
-  .token .votehand.spiral{ animation:handSpiral .22s ease-in both; }
+  /* When the needle reaches a raised hand, the flag shrinks down into a point and the tally grows
+     back out of that same point: one motion, no spin (spinning looked off, and so did a cross-fade).
+     They're separate elements, so the handoff is pure timing: voteStamp's delay starts exactly as
+     this ends, and both sit at scale 0 there, which hides the seam. */
+  @keyframes handSpiral{ 0%{ transform:scale(1); } 100%{ transform:scale(0); } }
+  .token .votehand.spiral{ animation:handSpiral .2s ease-in both; }
   .token .dead-veil.reveal{ animation:swapIn .9s linear both; }   /* grey appears at the flip's edge-on point (on death) */
   .token .dead-veil.vanish{ animation:swapOut .9s linear both; }  /* old grey disappears there on revive */
   /* The outgoing face on a character change: the old art AND its old curved name together, laid over
@@ -2093,11 +2093,11 @@ _INDEX_HTML = r"""<!doctype html>
      this — the two would otherwise fight over the same property. Duration is kept under SWEEP_MS so
      it finishes before the next hop re-renders the number static. */
   @keyframes voteStamp{
-    0%  { transform:scale(.6); opacity:0; }
-    100%{ transform:scale(1); opacity:1; } }
-  /* The delay overlaps the flag's fade-out, so the two cross-fade rather than leaving a blank beat.
-     `both` keeps the number hidden through the delay instead of sitting there waiting. */
-  .votemark.stamp{ animation:voteStamp .26s cubic-bezier(.2,.75,.3,1.25) .1s both; }
+    0%  { transform:scale(0); }
+    100%{ transform:scale(1); } }
+  /* The delay is the handoff: it starts as handSpiral finishes shrinking the flag to a point, so the
+     number grows out of that same point. `both` keeps it at scale 0 (invisible) through the delay. */
+  .votemark.stamp{ animation:voteStamp .26s cubic-bezier(.2,.75,.3,1.25) .2s both; }
   /* On the flip back it leaves at the edge-on instant, like the role arriving underneath it. */
   .votemark.fade{ animation:swapOut .9s linear var(--dd,0ms) both; }
   /* Bloom. The glyph core is pushed near-white so it reads as emitting light rather than just being
@@ -2981,7 +2981,7 @@ function layoutCircle(){
         +`<text font-size="9" style="fill:${otxt}"><textPath href="#oarc${seat}" startOffset="50%" text-anchor="middle">${onm}</textPath></text></svg></div>`;
     }
     // The raised hand, drawn on the blank face. Only for a vote that hasn't been counted yet — the
-    // instant the needle counts it, it fades out into the tally, so it gets exactly one more
+    // instant the needle counts it, it shrinks away into the tally, so it gets exactly one more
     // render (carrying .spiral) and then never again. During the flip back the nomination is already
     // gone, so both the hand-up state and whether it had been counted ride on the anim itself.
     let handUp=false;
@@ -3026,7 +3026,7 @@ function layoutCircle(){
   renderHands();
   updateFire();    // the centre burns hotter as the game closes in
   pendingAnim={};  // animations are one-shot; consumed by this render
-  if(nomination) nomination.freshMark=null;   // ditto the tally's fade-in
+  if(nomination) nomination.freshMark=null;   // ditto the tally's grow-in
   paintSeatStates();   // this render replaced the avatars — re-apply waiting/speaking state
 }
 
