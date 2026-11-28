@@ -1139,7 +1139,8 @@ async def st_seat_log(seat: int) -> JSONResponse:
 #
 # Whispers: rounds of single messages (botc.run_whisper_round). Each round every seat
 # may send one whisper to one or two players or nothing, and whatever it sends
-# lands in those seats' logs at once. One click runs one private time of WHISPER_ROUNDS rounds.
+# lands in those seats' logs at once. One click runs one private time; the Storyteller sets how
+# many rounds it has (the day-flow bar's - / +), WHISPER_ROUNDS if the click doesn't say.
 # Public discussion: botc.TownSquare decides whose turn it is, and any seat may pass.
 #
 # A model failure on one seat is surfaced and that seat skipped, never masked: one flaky model
@@ -1273,15 +1274,27 @@ def _start_phase(coro) -> JSONResponse:
 
 @app.post("/st/ai/private_talks")
 async def st_ai_private_talks(req: Request) -> JSONResponse:
-    """Run one private time: WHISPER_ROUNDS rounds of whispers. Turn numbers continue across
-    clicks within a day, so each click is its own object in the log (Day 2 Turn 1, Turn 2, ...)."""
+    """Run one private time of ``rounds`` rounds of whispers (the Storyteller sets it per click;
+    WHISPER_ROUNDS if not given). Turn numbers continue across clicks within a day, so each click
+    is its own object in the log (Day 2 Turn 1, Turn 2, ...)."""
     game = STATE.get("game")
     if game is None:
         return JSONResponse({"error": "no editable game — call /st/new first"}, status_code=400)
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    try:
+        raw = (body or {}).get("rounds")
+        rounds = botc.WHISPER_ROUNDS if raw is None else int(raw)   # not `or`: 0 must be refused, not read as the default
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "rounds must be a whole number"}, status_code=400)
+    if not 1 <= rounds <= 10:
+        return JSONResponse({"error": "rounds must be 1..10"}, status_code=400)
     day = game.state.day_number
     prev = max([int(w.get("turn") or 0) for w in game.state.whisper_log
                 if w.get("day") == day] or [0])
-    resp = _start_phase(_run_private_phase(game, botc.WHISPER_ROUNDS, prev + 1))
+    resp = _start_phase(_run_private_phase(game, rounds, prev + 1))
     return resp
 
 
@@ -2227,6 +2240,15 @@ _INDEX_HTML = r"""<!doctype html>
     background:#241016; color:var(--ink); transition:background .12s,border-color .12s; }
   .df-btn:hover{ border-color:var(--gold-dim); background:#331521; } .df-btn small{ color:var(--faint); font-weight:400; margin-left:4px; }
   .df-btn.stop{ background:#5a1810; border-color:var(--blood-lt); color:#ffdcc0; }
+  .df-btn:disabled, .df-step:disabled{ opacity:.45; cursor:default; }
+  .df-btn:disabled:hover{ border-color:var(--edge); background:#241016; }
+  /* Whispers + its round stepper read as one control: the button, then a slim - / + pair. */
+  .df-wr{ display:flex; align-items:stretch; gap:2px; }
+  .df-wr .df-btn{ border-top-right-radius:3px; border-bottom-right-radius:3px; }
+  .df-step{ cursor:pointer; width:24px; border:1px solid var(--edge); background:#241016; color:var(--gold);
+    font:700 14px/1 var(--sans); border-radius:3px; padding:0; }
+  .df-step:last-child{ border-top-right-radius:8px; border-bottom-right-radius:8px; }
+  .df-step:hover:not(:disabled){ border-color:var(--gold-dim); background:#331521; }
   .df-run{ color:var(--gold); font:600 13px var(--sans); padding:0 6px; display:flex; align-items:center; gap:7px; }
   .df-run::before{ content:""; width:9px; height:9px; border-radius:50%; background:var(--gold);
     box-shadow:0 0 8px var(--gold); animation:dfpulse 1s ease-in-out infinite; }
@@ -4015,6 +4037,18 @@ stpubTextEl.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!e.shiftKey){ e.
 
 // ---- Day-flow controls: run whispers, then a timed public discussion ----
 const dayflowEl=$('#dayflow');
+// Whisper rounds are the Storyteller's call each time (each day doesn't need the same amount). The
+// default tracks how close the game is to its end: at 3 alive it's the last day, so 0; at 4-5 it's
+// the second to last, so 1; otherwise 3. Once the ST changes it, that stands for the rest of the day.
+const WR_MAX=8;
+const whisperCfg={day:null, n:0, touched:false};
+function whisperDefault(){ const alive=livingCount(); return alive<=3 ? 0 : alive<=5 ? 1 : 3; }
+function whisperRounds(){
+  const d=(lastPhase&&lastPhase.day)||0;
+  if(whisperCfg.day!==d){ whisperCfg.day=d; whisperCfg.touched=false; }
+  if(!whisperCfg.touched) whisperCfg.n=whisperDefault();
+  return whisperCfg.n;
+}
 function renderDayFlow(){
   if(!dayflowEl) return;
   const night=/NIGHT/.test((lastPhase&&lastPhase.phase)||'');
@@ -4046,7 +4080,10 @@ function renderDayFlow(){
       +`<button class="df-btn stop" data-df="stop">Stop</button>`;
     return;
   }
-  dayflowEl.innerHTML=`<button class="df-btn" data-df="talks">Whispers<small>5 rounds</small></button>`
+  const wr=whisperRounds();
+  dayflowEl.innerHTML=`<span class="df-wr"><button class="df-btn" data-df="talks"${wr?'':' disabled'}>Whispers<small>${wr} round${wr===1?'':'s'}</small></button>`
+    +`<button class="df-step" data-df="wr-" title="Fewer whisper rounds"${wr<=0?' disabled':''}>&minus;</button>`
+    +`<button class="df-step" data-df="wr+" title="More whisper rounds"${wr>=WR_MAX?' disabled':''}>+</button></span>`
     +`<button class="df-btn" data-df="disc">Public discussion</button>`
     +`<button class="df-btn" data-df="noms">Nominations</button>`;
 }
@@ -4188,10 +4225,16 @@ async function dayFlowAction(a){
   if(a==='resume'){ discResume(); return; }
   if(a==='discend'){ discEnd(); return; }
   if(a==='pick'){ disc.pickArmed=!disc.pickArmed; renderDayFlow(); return; }
+  if(a==='wr-' || a==='wr+'){
+    whisperCfg.n=Math.max(0, Math.min(WR_MAX, whisperRounds()+(a==='wr+'?1:-1))); whisperCfg.touched=true;
+    renderDayFlow(); return;
+  }
   if(a!=='talks') return;
+  const rounds=whisperRounds();
+  if(!rounds) return;   // 0 rounds: no whispers this day
   const url = '/st/ai/private_talks';
   try{
-    const r=await fetch(url,{method:'POST'});
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rounds})});
     const d=await r.json(); if(!r.ok) statusEl.textContent='error: '+(d.error||r.status);
   }catch(e){ statusEl.textContent='error: '+e; }
 }
