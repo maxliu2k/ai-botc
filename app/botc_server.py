@@ -224,7 +224,10 @@ async def st_costs() -> JSONResponse:
     price table — so it stays correct when a model is repriced. Voice cost is characters
     actually synthesized (cache hits excluded) at the Flash v2.5 rate."""
     text_usage = avalon.usage_snapshot()
+    # ROSTER_ALIAS also maps retired names (Gemini 4 Neon, Claude Opus 5...) to the same alias,
+    # so inverting it labelled rows with whichever old name came last. Current names win.
     alias_to_name = {a: n for n, a in ROSTER_ALIAS.items()}
+    alias_to_name.update(avalon.MODEL_FULL_NAME_BY_ALIAS)
     rows: Dict[str, Dict[str, Any]] = {}
 
     def row(name: str) -> Dict[str, Any]:
@@ -237,6 +240,8 @@ async def st_costs() -> JSONResponse:
         r = row(name)
         r["calls"] += int(u.get("calls", 0)); r["in"] += int(u.get("in", 0))
         r["cached"] = r.get("cached", 0) + int(u.get("cached", 0))
+        r["cacheWrite"] = r.get("cacheWrite", 0) + int(u.get("cache_write", 0))
+        r["reasoning"] = r.get("reasoning", 0) + int(u.get("reasoning", 0))
         r["out"] += int(u.get("out", 0)); r["textUSD"] += float(u.get("cost", 0.0))
         # A call OpenRouter didn't price (non-OpenRouter route, or a failure) would silently
         # understate the total, so surface how many were actually costed.

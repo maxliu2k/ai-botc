@@ -37,11 +37,14 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 USAGE: Dict[str, Dict[str, float]] = {}
 
 
-def record_usage(alias: str, prompt_tokens=0, completion_tokens=0, cost=None, cached_tokens=0) -> None:
+def record_usage(alias: str, prompt_tokens=0, completion_tokens=0, cost=None, cached_tokens=0,
+                 cache_write_tokens=0, reasoning_tokens=0) -> None:
     u = USAGE.setdefault(alias, {"calls": 0, "in": 0, "cached": 0, "out": 0, "cost": 0.0, "costed_calls": 0})
     u["calls"] += 1
     u["in"] += int(prompt_tokens or 0)
     u["cached"] += int(cached_tokens or 0)
+    u["cache_write"] = u.get("cache_write", 0) + int(cache_write_tokens or 0)   # .get: saves predate these
+    u["reasoning"] = u.get("reasoning", 0) + int(reasoning_tokens or 0)
     u["out"] += int(completion_tokens or 0)
     if cost is not None:
         u["cost"] += float(cost)
@@ -54,15 +57,20 @@ def _usage_from(obj, alias: str) -> None:
     if obj is None:
         return
     try:
-        cost = getattr(obj, "cost", None)
+        dumped = obj.model_dump() if hasattr(obj, "model_dump") else dict(obj)
+        cost = dumped.get("cost")
         if cost is None:
-            dumped = obj.model_dump() if hasattr(obj, "model_dump") else dict(obj)
-            cost = dumped.get("cost")
-            if cost is None:
-                cost = (dumped.get("cost_details") or {}).get("upstream_inference_cost")
-        details = getattr(obj, "prompt_tokens_details", None)
-        record_usage(alias, getattr(obj, "prompt_tokens", 0), getattr(obj, "completion_tokens", 0), cost,
-                     getattr(details, "cached_tokens", 0) if details else 0)
+            cost = (dumped.get("cost_details") or {}).get("upstream_inference_cost")
+        pd = dumped.get("prompt_tokens_details") or {}
+        cd = dumped.get("completion_tokens_details") or {}
+        row = dict(prompt_tokens=dumped.get("prompt_tokens") or 0, completion_tokens=dumped.get("completion_tokens") or 0,
+                   cached_tokens=pd.get("cached_tokens") or 0, cache_write_tokens=pd.get("cache_write_tokens") or 0,
+                   reasoning_tokens=cd.get("reasoning_tokens") or 0)
+        record_usage(alias, cost=cost, **row)
+        # One line per call, so a live game shows whether caching and the thinking cap are holding.
+        LOGGER.info("usage alias=%s in=%s cached=%s write=%s think=%s out=%s $%.4f", alias,
+                    row["prompt_tokens"], row["cached_tokens"], row["cache_write_tokens"],
+                    row["reasoning_tokens"], row["completion_tokens"], float(cost or 0))
     except Exception:   # accounting must never break a turn
         LOGGER.debug("usage capture failed alias=%s", alias, exc_info=True)
 
