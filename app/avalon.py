@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -35,6 +36,12 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 # Cumulative per alias; a caller snapshots/resets around a game.
 # --------------------------------------------------------------------------
 USAGE: Dict[str, Dict[str, float]] = {}
+# One row per priced call, for the cost panel's distributions: who, what for, when, what it cost.
+# CALL_TAG is set by the caller around a call ({"k": activity, "p": "D2"/"N3", "s": seat}); a
+# ContextVar so concurrent seats (a whisper round runs them all at once) each keep their own.
+CALLS: List[Dict[str, Any]] = []
+CALL_TAG: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.ContextVar("CALL_TAG", default=None)
+ON_USAGE: List[Callable[[Dict[str, Any]], None]] = []   # listeners told about each new row
 
 
 def record_usage(alias: str, prompt_tokens=0, completion_tokens=0, cost=None, cached_tokens=0,
@@ -67,6 +74,15 @@ def _usage_from(obj, alias: str) -> None:
                    cached_tokens=pd.get("cached_tokens") or 0, cache_write_tokens=pd.get("cache_write_tokens") or 0,
                    reasoning_tokens=cd.get("reasoning_tokens") or 0)
         record_usage(alias, cost=cost, **row)
+        rec = {"t": round(time.time(), 1), "a": alias, "in": row["prompt_tokens"], "c": row["cached_tokens"],
+               "w": row["cache_write_tokens"], "r": row["reasoning_tokens"], "o": row["completion_tokens"],
+               "usd": round(float(cost), 6) if cost is not None else None, **(CALL_TAG.get() or {})}
+        CALLS.append(rec)
+        for fn in list(ON_USAGE):
+            try:
+                fn(rec)
+            except Exception:
+                LOGGER.debug("usage listener failed", exc_info=True)
         # One line per call, so a live game shows whether caching and the thinking cap are holding.
         LOGGER.info("usage alias=%s in=%s cached=%s write=%s think=%s out=%s $%.4f", alias,
                     row["prompt_tokens"], row["cached_tokens"], row["cache_write_tokens"],
@@ -81,6 +97,7 @@ def usage_snapshot() -> Dict[str, Dict[str, float]]:
 
 def usage_reset() -> None:
     USAGE.clear()
+    CALLS.clear()
 
 OPENROUTER_REFERER = os.environ.get("OPENROUTER_HTTP_REFERER", "http://localhost")
 OPENROUTER_TITLE = os.environ.get("OPENROUTER_X_TITLE", "Research Avalon")

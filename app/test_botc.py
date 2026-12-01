@@ -1156,6 +1156,42 @@ def test_cache_breakpoints_rebuild_the_prompt_exactly():
     plain = avalon._chat_messages("Grok", sys_p, turn(30))    # self-caching providers: untouched
     assert plain[1]["content"] == turn(30) and plain[0]["content"] == sys_p
 
+
+def test_cost_rows_keep_each_concurrent_seats_label():
+    """The cost panel groups calls by what they were for; seats run concurrently in a whisper
+    round, so each task's label must stay its own."""
+    from app import avalon
+
+    class Usage:
+        def __init__(self, cost): self.cost = cost
+        def model_dump(self):
+            return {"prompt_tokens": 1000, "completion_tokens": 50, "cost": self.cost,
+                    "prompt_tokens_details": {"cached_tokens": 800, "cache_write_tokens": 0},
+                    "completion_tokens_details": {"reasoning_tokens": 20}}
+
+    async def seat(i, kind):
+        tok = avalon.CALL_TAG.set({"k": kind, "p": "D2", "s": i})
+        try:
+            await asyncio.sleep(0.01 * (3 - i))   # finish in a different order than started
+            avalon._usage_from(Usage(0.001 * (i + 1)), "Sonnet")
+        finally:
+            avalon.CALL_TAG.reset(tok)
+
+    async def run():
+        await asyncio.gather(seat(0, "whispers"), seat(1, "votes"), seat(2, "night"))
+
+    saved_usage, saved_calls = dict(avalon.USAGE), list(avalon.CALLS)
+    avalon.usage_reset()
+    try:
+        asyncio.run(run())
+        got = {c["s"]: (c["k"], c["p"], c["usd"], c["c"], c["r"]) for c in avalon.CALLS}
+        assert got == {0: ("whispers", "D2", 0.001, 800, 20), 1: ("votes", "D2", 0.002, 800, 20),
+                       2: ("night", "D2", 0.003, 800, 20)}
+        avalon._usage_from(Usage(0.004), "Opus")              # outside any tag: still recorded, unlabelled
+        assert "k" not in avalon.CALLS[-1] and avalon.USAGE["Opus"]["calls"] == 1
+    finally:
+        avalon.USAGE.clear(); avalon.USAGE.update(saved_usage); avalon.CALLS[:] = saved_calls
+
 if __name__ == "__main__":
     test_default_distribution_10()
     test_every_player_count_setup_is_legal()

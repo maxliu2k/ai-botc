@@ -201,6 +201,7 @@ async def tts(req: Request) -> Response:
         model_name = (body.get("model") or "?")
         v = _TTS_USAGE.setdefault(model_name, {"chars": 0, "clips": 0})
         v["chars"] += len(text); v["clips"] += 1
+        emit_transient("cost", **_cost_totals())
         try:
             audio = await asyncio.to_thread(_eleven_tts, key, voice, text)
         except urllib.error.HTTPError as e:
@@ -216,18 +217,17 @@ async def tts(req: Request) -> Response:
                     headers={"Cache-Control": "public, max-age=86400"})
 
 
-@app.get("/st/costs")
-async def st_costs() -> JSONResponse:
-    """What the game cost, per model: LLM text + ElevenLabs voice.
-
-    Text cost is what OpenRouter actually billed (returned per call), not an estimate from a
-    price table — so it stays correct when a model is repriced. Voice cost is characters
-    actually synthesized (cache hits excluded) at the Flash v2.5 rate."""
-    text_usage = avalon.usage_snapshot()
+def _alias_names() -> Dict[str, str]:
     # ROSTER_ALIAS also maps retired names (Gemini 4 Neon, Claude Opus 5...) to the same alias,
     # so inverting it labelled rows with whichever old name came last. Current names win.
-    alias_to_name = {a: n for n, a in ROSTER_ALIAS.items()}
-    alias_to_name.update(avalon.MODEL_FULL_NAME_BY_ALIAS)
+    names = {a: n for n, a in ROSTER_ALIAS.items()}
+    names.update(avalon.MODEL_FULL_NAME_BY_ALIAS)
+    return names
+
+
+def _cost_rows():
+    """Per-model rows (text + voice) and the game totals."""
+    alias_to_name = _alias_names()
     rows: Dict[str, Dict[str, Any]] = {}
 
     def row(name: str) -> Dict[str, Any]:
@@ -235,7 +235,7 @@ async def st_costs() -> JSONResponse:
                                       "textUSD": 0.0, "chars": 0, "clips": 0, "voiceUSD": 0.0,
                                       "totalUSD": 0.0, "role": "player"})
 
-    for alias, u in text_usage.items():
+    for alias, u in avalon.usage_snapshot().items():
         name = alias_to_name.get(alias, alias)
         r = row(name)
         r["calls"] += int(u.get("calls", 0)); r["in"] += int(u.get("in", 0))
@@ -257,23 +257,40 @@ async def st_costs() -> JSONResponse:
         r["textUSD"] = round(r["textUSD"], 6); r["voiceUSD"] = round(r["voiceUSD"], 6)
 
     ordered = sorted(rows.values(), key=lambda r: -r["totalUSD"])
-    return JSONResponse({
-        "rows": ordered,
-        "totals": {
-            "textUSD": round(sum(r["textUSD"] for r in ordered), 6),
-            "voiceUSD": round(sum(r["voiceUSD"] for r in ordered), 6),
-            "totalUSD": round(sum(r["totalUSD"] for r in ordered), 6),
-            "calls": sum(r["calls"] for r in ordered),
-            "chars": sum(r["chars"] for r in ordered),
-        },
-        "voiceRateUSDPer1K": _TTS_USD_PER_1K_CHARS,
-    })
+    totals = {
+        "textUSD": round(sum(r["textUSD"] for r in ordered), 6),
+        "voiceUSD": round(sum(r["voiceUSD"] for r in ordered), 6),
+        "totalUSD": round(sum(r["totalUSD"] for r in ordered), 6),
+        "calls": sum(r["calls"] for r in ordered),
+        "chars": sum(r["chars"] for r in ordered),
+    }
+    return ordered, totals
+
+
+def _cost_totals() -> Dict[str, Any]:
+    return _cost_rows()[1]
+
+
+@app.get("/st/costs")
+async def st_costs() -> JSONResponse:
+    """What the game cost, per model: LLM text + ElevenLabs voice, plus every model call
+    (who, what for, which day or night, tokens, $) for the cost panel's distributions.
+
+    Text cost is what OpenRouter actually billed (returned per call), not an estimate from a
+    price table — so it stays correct when a model is repriced. Voice cost is characters
+    actually synthesized (cache hits excluded) at the Flash v2.5 rate."""
+    ordered, totals = _cost_rows()
+    names = _alias_names()
+    calls = [{**c, "m": names.get(c.get("a"), c.get("a"))} for c in avalon.CALLS]
+    return JSONResponse({"rows": ordered, "totals": totals, "calls": calls,
+                         "voiceRateUSDPer1K": _TTS_USD_PER_1K_CHARS})
 
 
 @app.post("/st/costs/reset")
 async def st_costs_reset() -> JSONResponse:
     avalon.usage_reset()
     _TTS_USAGE.clear()
+    emit_transient("cost", **_cost_totals())
     return JSONResponse({"ok": True})
 
 
@@ -424,7 +441,7 @@ def _save_blob(game: "botc.BotcGame") -> Dict[str, Any]:
         "chats": STATE.get("chats", {}),
         "dawn_pending": sorted(STATE.get("dawn_pending", set())),
         # This game's spend, so a server restart doesn't zero the cost panel.
-        "usage": {"text": avalon.usage_snapshot(), "tts": _TTS_USAGE},
+        "usage": {"text": avalon.usage_snapshot(), "tts": _TTS_USAGE, "calls": avalon.CALLS},
     }
 
 
@@ -504,6 +521,7 @@ def _restore_from_disk() -> None:
         usage = snap.get("usage") or {}
         avalon.USAGE.clear(); avalon.USAGE.update({k: dict(v) for k, v in (usage.get("text") or {}).items()})
         _TTS_USAGE.clear(); _TTS_USAGE.update({k: dict(v) for k, v in (usage.get("tts") or {}).items()})
+        avalon.CALLS[:] = [dict(c) for c in (usage.get("calls") or [])]
         LOGGER.info("restored autosaved game: %d events, %d seats",
                     len(STATE["events"]), len(game.state.players))
     except Exception:
@@ -526,10 +544,38 @@ async def _ai_call(seat: int, coro, timeout: float = None, what: str = "speak"):
     (if timeout given) bounding it so a stalled provider can't hang a phase. ``what`` says
     what the seat is working on (talk/vote/...), and colours its bloom."""
     emit_transient("thinking", seat=seat, active=True, what=what)
+    tok = _tag_calls(seat, _ACTIVITY_OF.get(what, what))
     try:
         return await (asyncio.wait_for(coro, timeout=timeout) if timeout else coro)
     finally:
+        avalon.CALL_TAG.reset(tok)
         emit_transient("thinking", seat=seat, active=False, what=what)
+
+
+# What each model call was for, as the cost panel groups it. _ai_call's ``what`` and _stream_text's
+# ``kind`` are display hints (the bloom colour), so they're mapped, not reused as-is.
+_ACTIVITY_OF = {"talk": "whispers", "vote": "votes", "nominate": "nominations", "speak": "discussion"}
+
+
+def _phase_tag() -> str:
+    game = STATE.get("game")
+    if game is None:
+        return ""
+    st = game.state
+    return f"N{st.night_number}" if "NIGHT" in (st.current_phase or "") else f"D{st.day_number}"
+
+
+def _tag_calls(seat: int, activity: str):
+    """Label the model calls made from here on in this task (asyncio copies context per task,
+    so concurrent seats don't overwrite each other). Returns the token to reset with."""
+    return avalon.CALL_TAG.set({"k": activity, "p": _phase_tag(), "s": seat})
+
+
+def _on_model_usage(rec: Dict[str, Any]) -> None:
+    emit_transient("cost", **_cost_totals())
+
+
+avalon.ON_USAGE.append(_on_model_usage)
 
 
 _STREAM_N = [0]
@@ -537,7 +583,7 @@ _STREAM_N = [0]
 
 async def _stream_text(seat: int, kind: str, alias: str, system: str, user: str, *,
                        max_tokens: int = 450, temperature: float = 0.7, extra: dict = None,
-                       persist: bool = True, may_pass: bool = False) -> str:
+                       persist: bool = True, may_pass: bool = False, activity: str = "") -> str:
     """Stream a pure-text turn to the clients token by token and return the full text.
     Protocol: ``stream_start`` (so a client knows the line exists), transient ``stream_delta``
     per chunk (live only — never bloats history), and ``stream_end`` carrying the final text.
@@ -574,6 +620,7 @@ async def _stream_text(seat: int, kind: str, alias: str, system: str, user: str,
             emit_transient("thinking", seat=seat, active=False, what=what)
         emit_transient("stream_delta", id=sid, delta=chunk)
 
+    tok = _tag_calls(seat, activity or _ACTIVITY_OF.get(kind, kind))
     try:
         text = await asyncio.wait_for(
             avalon.stream_model_text(alias, system, user, on_delta,
@@ -584,6 +631,8 @@ async def _stream_text(seat: int, kind: str, alias: str, system: str, user: str,
         if started[0]:
             boundary("stream_end", id=sid, seat=seat, stream_kind=kind, text="", error=str(exc))
         raise
+    finally:
+        avalon.CALL_TAG.reset(tok)
     emit_transient("thinking", seat=seat, active=False)
     text = (text or "").strip()
     if not started[0]:
@@ -736,6 +785,7 @@ async def st_new(req: Request) -> JSONResponse:
     STATE["chats"] = {}          # a fresh deal starts fresh private conversations
     STATE["disc"] = None         # ...and no discussion carried over
     avalon.usage_reset(); _TTS_USAGE.clear()   # each game bills its own spend
+    emit_transient("cost", **_cost_totals())
     STATE["dawn_pending"] = set()  # no carried-over night deaths from a prior game
     emit("setup", summary=botc.public_summary(game), grimoire=game.grimoire_view(),
          seats=[{"seat": p.player_id, "name": p.name} for p in game.state.players])
@@ -929,7 +979,8 @@ async def st_ai_speak(req: Request) -> JSONResponse:
             f"{context} Speak in your own voice to the whole town — this is said aloud at the "
             f"table. 1-3 sentences, plain text — no quotes, no JSON."))
     try:
-        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=4000, temperature=0.6)
+        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=4000, temperature=0.6,
+                                  activity="nominations" if context else "discussion")
     except Exception as exc:  # no fallback — surface the real model failure
         LOGGER.exception("AI speak failed (seat=%s)", seat)
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
@@ -956,7 +1007,8 @@ async def st_ai_nominate(req: Request) -> JSONResponse:
         return JSONResponse({"error": "a dead player cannot nominate"}, status_code=400)
     alias, system, user = _AI_DAY.nominate_prompt(game, seat)
     try:
-        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=4000, temperature=0.6)
+        text = await _stream_text(seat, "speak", alias, system, user, max_tokens=4000, temperature=0.6,
+                                  activity="nominations")
     except Exception as exc:
         LOGGER.exception("AI nominate failed (seat=%s)", seat)
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
@@ -1232,7 +1284,7 @@ async def _run_dawn_words(game: "botc.BotcGame", seats: List[int]) -> None:
                     "your side now. Talk like yourself at a real table — to people you have been "
                     "playing with all game — not like an assistant writing a summary. "
                     "1-3 sentences, plain text — no quotes, no JSON."))
-                text = await _stream_text(seat, "speak", alias, system, user,
+                text = await _stream_text(seat, "speak", alias, system, user, activity="dawn",
                                           max_tokens=4000, temperature=0.7)
             except Exception as exc:   # one broken seat must not abort the dawn
                 LOGGER.exception("dawn words failed seat=%s", seat)
@@ -2318,6 +2370,68 @@ _INDEX_HTML = r"""<!doctype html>
   #settingsPanel li{ color:var(--ink-dim); font-size:12.5px; padding:3px 0; display:flex; gap:9px; align-items:baseline; }
   #settingsPanel li b{ color:var(--gold); min-width:52px; display:inline-block; font-weight:600; }
   #settingsPanel .hint{ margin-top:9px; padding-top:8px; border-top:1px solid var(--edge); color:var(--faint); font-size:11px; line-height:1.55; }
+  /* Game cost: header pill + panel. Gold = model calls, blue = voice (validated as a pair against
+     the panel's #1f080c surface: CVD dE 23, normal dE 25, both >= 3:1). Text never wears them. */
+  #costBtn{ cursor:pointer; background:linear-gradient(#241016,#180a0e); color:var(--gold); border:1px solid var(--gold-dim);
+    border-radius:8px; height:32px; padding:0 10px; font:600 13px var(--sans); font-variant-numeric:tabular-nums; flex:0 0 auto; }
+  #costBtn:hover{ filter:brightness(1.25); }
+  .panel.costpanel{ width:min(880px,94vw); --c-text:#b8892f; --c-voice:#4f7fc9; --c-grid:rgba(240,228,205,.10); font-family:var(--sans); }
+  .costpanel .chead{ display:flex; align-items:center; justify-content:space-between; }
+  .costpanel h3{ margin:0; }
+  .costpanel .csub{ color:var(--faint); font-size:12px; margin:4px 0 12px; }
+  .costpanel .chero{ display:flex; align-items:baseline; gap:12px; margin-bottom:12px; }
+  .costpanel .cbig{ font:600 48px/1 var(--sans); color:var(--ink); }
+  .costpanel .cbiglab{ color:var(--ink-dim); font-size:13px; }
+  .costpanel .ctiles{ display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px; margin-bottom:6px; }
+  .costpanel .ctile{ background:rgba(0,0,0,.22); border:1px solid var(--c-grid); border-radius:8px; padding:8px 10px; }
+  .costpanel .ctile .tl{ color:var(--ink-dim); font-size:11.5px; }
+  .costpanel .ctile .tv{ color:var(--ink); font:600 20px var(--sans); margin:2px 0; }
+  .costpanel .ctile .ts{ color:var(--faint); font-size:11px; }
+  .costpanel section{ margin-top:16px; }
+  .costpanel h4{ margin:0 0 8px; color:var(--gold); font:600 13px var(--serif); }
+  .costpanel h4 span{ color:var(--faint); font:400 11px var(--sans); margin-left:8px; }
+  .costpanel .clegend{ display:flex; gap:14px; color:var(--ink-dim); font-size:11.5px; margin:-2px 0 8px; }
+  .costpanel .clegend i{ display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:-1px; }
+  .costpanel .crow{ display:flex; align-items:center; gap:10px; padding:3px 0; border-radius:6px; }
+  .costpanel .crow:hover{ background:rgba(255,255,255,.04); }
+  .costpanel .clab{ flex:0 0 200px; display:flex; align-items:center; gap:8px; color:var(--ink); font-size:12.5px; min-width:0; }
+  .costpanel .clab span{ white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .costpanel .clab small{ color:var(--faint); font-size:11px; margin-left:auto; padding-right:4px; }
+  .costpanel .cchip{ flex:0 0 20px; width:20px; height:20px; border-radius:50%; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+  .costpanel .cchip img{ width:14px; height:14px; object-fit:contain; }
+  .costpanel .ctrack{ flex:1; min-width:0; }
+  .costpanel .cbar{ display:flex; align-items:center; height:14px; }
+  .costpanel .seg{ flex:none; height:14px; min-width:2px; }
+  .costpanel .seg.t{ background:var(--c-text); }
+  .costpanel .seg.v{ background:var(--c-voice); margin-left:2px; }
+  .costpanel .seg.end{ border-radius:0 4px 4px 0; }
+  .costpanel .cbar em{ font-style:normal; color:var(--ink-dim); font-size:12px; margin-left:8px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .costpanel .ccols{ display:flex; gap:6px; height:170px; overflow-x:auto; }
+  .costpanel .ccol{ flex:1 0 44px; max-width:72px; display:flex; flex-direction:column; align-items:center; border-radius:6px; }
+  .costpanel .ccol:hover{ background:rgba(255,255,255,.04); }
+  .costpanel .cwell{ flex:1; width:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center;
+    border-bottom:1px solid rgba(240,228,205,.22); }
+  .costpanel .cwell em{ font-style:normal; color:var(--ink-dim); font-size:11px; margin-bottom:3px; font-variant-numeric:tabular-nums; }
+  .costpanel .cstick{ width:22px; background:var(--c-text); border-radius:4px 4px 0 0; }
+  .costpanel .ccol b{ color:var(--faint); font:400 11px var(--sans); padding:4px 0 2px; }
+  #cstrip svg{ display:block; }
+  #cstrip .g{ stroke:var(--c-grid); stroke-width:1; }
+  #cstrip .ax{ fill:var(--faint); font:11px var(--sans); font-variant-numeric:tabular-nums; }
+  #cstrip .ml{ fill:var(--ink); font:12px var(--sans); }
+  #cstrip .dot{ fill:var(--c-text); fill-opacity:.8; stroke:#1f080c; stroke-width:2; cursor:default; }
+  #cstrip .dot:hover{ fill-opacity:1; stroke:var(--ink); }
+  #cstrip .med{ stroke:var(--ink); stroke-width:2; stroke-linecap:round; }
+  .costpanel .ctable{ margin-top:16px; color:var(--ink-dim); font-size:12px; }
+  .costpanel .ctable summary{ cursor:pointer; color:var(--gold); font:600 13px var(--serif); }
+  .costpanel .ctable table{ width:100%; border-collapse:collapse; margin-top:8px; font-variant-numeric:tabular-nums; }
+  .costpanel .ctable th, .costpanel .ctable td{ text-align:right; padding:4px 6px; border-bottom:1px solid var(--c-grid); }
+  .costpanel .ctable th:first-child, .costpanel .ctable td:first-child{ text-align:left; }
+  .costpanel .ctable th{ color:var(--faint); font-weight:500; }
+  .costpanel .cempty{ color:var(--faint); padding:18px 0 6px; }
+  #costTip{ position:fixed; z-index:80; display:none; pointer-events:none; max-width:280px; padding:8px 10px; border-radius:8px;
+    background:rgba(14,4,6,.97); border:1px solid var(--gold-dim); color:var(--ink-dim); font:12px/1.5 var(--sans);
+    box-shadow:0 8px 24px rgba(0,0,0,.6); }
+  #costTip b{ color:var(--ink); }
 </style></head>
 <body class="stmode">
 <canvas id="city" aria-hidden="true"></canvas>
@@ -2325,6 +2439,7 @@ _INDEX_HTML = r"""<!doctype html>
   <h1><span class="mark">&#10086;</span> Blood on the Clocktower</h1>
   <div id="hdrctl"></div>
   <span class="status" id="status"></span>
+  <button id="costBtn" title="Game cost (C)" aria-label="Game cost">$0.00</button>
   <button id="ttsBtn" title="Voice narration (ElevenLabs)" aria-label="Toggle voice narration">&#128266;</button>
   <input type="range" id="ttsVol" min="0" max="100" step="1" value="100" title="Voice volume" aria-label="Voice volume"
          style="width:84px;accent-color:var(--gold);cursor:pointer;margin:0 6px 0 -2px;vertical-align:middle">
@@ -2337,6 +2452,7 @@ _INDEX_HTML = r"""<!doctype html>
     <li><b>1</b> Seat manager</li>
     <li><b>5</b> Bag builder</li>
     <li><b>P</b> Whispers</li>
+    <li><b>C</b> Game cost</li>
     <li><b>H</b> Hide all UI (3D backdrop only)</li>
     <li><b>hold N</b> Advance night / day</li>
     <li><b>hold G</b> End the game</li>
@@ -3730,7 +3846,8 @@ function renderRef(which){
 }
 
 /* overlays */
-function closeOverlay(){ overlay.classList.remove('on'); overlay.innerHTML=''; if(typeof talksView!=='undefined') talksView=null; }
+function closeOverlay(){ overlay.classList.remove('on'); overlay.innerHTML=''; if(typeof talksView!=='undefined') talksView=null;
+  if(typeof costView!=='undefined'){ costView=false; const t=document.getElementById('costTip'); if(t) t.style.display='none'; } }
 overlay.onclick=e=>{ if(e.target===overlay) closeOverlay(); };
 // `disable` is optional: a predicate over the script row. Disabled entries grey out and go dead —
 // they keep their slot so the script still reads as the script, they just can't be chosen.
@@ -4468,6 +4585,153 @@ function threadHtml(t){
     +t.messages.map(m=>`<div class="tv-msg ${m.seat===t.seats[0]?'l':'r'}"><span class="tv-who">${esc(aliasOf(m.name))}</span>${esc(m.text)}</div>`).join('')
     +`</div>`;
 }
+// ---- Game cost: header pill + panel (C) ---------------------------------------------------
+// The server sends a 'cost' transient after every billed model call or voice clip, so the pill is
+// live; the panel pulls /st/costs (per-model rows + one row per model call) and redraws itself,
+// debounced, while open. Model cost is what OpenRouter billed; voice is ElevenLabs characters.
+const costBtn=$('#costBtn');
+let costView=false, costTimer=0, costTips=[];
+const ACT_LABEL={discussion:'Discussion', whispers:'Whispers', night:'Night actions', nominations:'Nominations',
+  votes:'Votes', dawn:'Dawn words', chat:'Your private chats', postgame:'Post-game', '':'Untagged'};
+function usd(v){ v=+v||0; return v>=1 ? '$'+v.toFixed(2) : v>=0.01 ? '$'+v.toFixed(3) : '$'+v.toFixed(4); }
+function kfmt(n){ n=+n||0; return n>=10000 ? (n/1000).toFixed(0)+'K' : n>=1000 ? (n/1000).toFixed(1)+'K' : String(Math.round(n)); }
+function paintCostBtn(t){ if(costBtn&&t) costBtn.textContent='$'+(+t.totalUSD||0).toFixed(2); }
+function phaseKey(p){ const m=/^([ND])(\d+)$/.exec(p||''); return m ? (+m[2])*2-(m[1]==='N'?1:0) : 1e9; }
+function phaseName(p){ const m=/^([ND])(\d+)$/.exec(p||''); return m ? (m[1]==='N'?'Night ':'Day ')+m[2] : 'Unknown'; }
+function median(a){ if(!a.length) return 0; const s=[...a].sort((x,y)=>x-y), h=s.length>>1; return s.length%2?s[h]:(s[h-1]+s[h])/2; }
+function costTip(html){ costTips.push(html); return costTips.length-1; }
+async function fetchCosts(){ const r=await fetch('/st/costs'); return r.json(); }
+async function refreshCostBtn(){ try{ paintCostBtn((await fetchCosts()).totals); }catch(e){} }
+function costLive(totals){
+  paintCostBtn(totals);
+  if(!costView) return;
+  clearTimeout(costTimer); costTimer=setTimeout(()=>{ if(costView) renderCostPanel(); }, 700);
+}
+function modelChip(m){
+  const lg=LOGO[m], col=colorOf(m);
+  return `<span class="cchip" style="background:${col}">${lg?`<img src="/logos/${lg}.png" alt=""${LOGOFILTER[lg]?` style="filter:${LOGOFILTER[lg]}"`:''} onerror="this.style.display='none'">`:''}</span>`;
+}
+function openCostPanel(){ costView=true; overlay.classList.add('on');
+  overlay.innerHTML=`<div class="panel costpanel"><h3>Game cost</h3><div class="muted">Loading…</div></div>`; renderCostPanel(); }
+async function renderCostPanel(){
+  let d; try{ d=await fetchCosts(); }catch(e){ return; }
+  if(!costView) return;
+  paintCostBtn(d.totals);
+  costTips=[];
+  const T=d.totals, calls=(d.calls||[]).filter(c=>c.usd!=null), rows=d.rows||[];
+  const inTok=calls.reduce((a,c)=>a+(c.in||0),0), cached=calls.reduce((a,c)=>a+(c.c||0),0),
+        think=calls.reduce((a,c)=>a+(c.r||0),0), clips=rows.reduce((a,r)=>a+(r.clips||0),0);
+  const tiles=[
+    ['Models', usd(T.textUSD), `${T.calls} calls`],
+    ['Voice', usd(T.voiceUSD), `${clips} clips`],
+    ['Per model call', calls.length?usd(T.textUSD/calls.length):'—', calls.length?`median ${usd(median(calls.map(c=>c.usd)))}`:''],
+    ['Prompt read from cache', inTok?Math.round(100*cached/inTok)+'%':'—', `${kfmt(cached)} of ${kfmt(inTok)} tokens`],
+    ['Thinking per call', calls.length?kfmt(think/calls.length):'—', 'tokens, average'],
+  ];
+  let h=`<div class="panel costpanel"><div class="chead"><h3>Game cost</h3><button class="btn" id="costClose">Close</button></div>`
+    +`<div class="csub">Live. Model calls at what OpenRouter billed, plus ElevenLabs voice.</div>`
+    +`<div class="chero"><div class="cbig">${usd(T.totalUSD)}</div><div class="cbiglab">this game so far</div></div>`
+    +`<div class="ctiles">`+tiles.map(([l,v,s])=>`<div class="ctile"><div class="tl">${l}</div><div class="tv">${v}</div><div class="ts">${s}</div></div>`).join('')+`</div>`;
+  if(!rows.length){
+    h+=`<div class="cempty">Nothing billed yet this game.</div></div>`;
+    overlay.innerHTML=h; wireCostPanel(); return;
+  }
+  // By model: stacked bar, model calls then voice.
+  const maxM=Math.max(...rows.map(r=>r.totalUSD))||1;
+  h+=`<section><h4>By model</h4><div class="clegend"><span><i style="background:var(--c-text)"></i>Model calls</span><span><i style="background:var(--c-voice)"></i>Voice</span></div>`;
+  for(const r of rows){
+    const cp=r.in?Math.round(100*(r.cached||0)/r.in):0, tc=r.calls?Math.round((r.reasoning||0)/r.calls):0;
+    const ti=costTip(`<b>${esc(r.model)}</b><br>Model calls ${usd(r.textUSD)} · ${r.calls} calls<br>Voice ${usd(r.voiceUSD)} · ${r.clips} clips`
+      +`<br>Prompt from cache ${cp}%<br>Thinking ${kfmt(tc)} tokens per call`);
+    const wt=84*r.textUSD/maxM, wv=84*r.voiceUSD/maxM;   // the longest bar leaves room for its value
+    h+=`<div class="crow" data-ti="${ti}"><div class="clab">${modelChip(r.model)}<span>${esc(r.model)}</span></div>`
+      +`<div class="ctrack"><div class="cbar">`
+      +(r.textUSD>0?`<span class="seg t${r.voiceUSD>0?'':' end'}" style="width:${wt}%"></span>`:'')
+      +(r.voiceUSD>0?`<span class="seg v end" style="width:${wv}%"></span>`:'')
+      +`<em>${usd(r.totalUSD)}</em></div></div></div>`;
+  }
+  h+=`</section>`;
+  // By activity.
+  const byAct={};
+  for(const c of calls){ const k=c.k||''; (byAct[k]=byAct[k]||{usd:0,n:0}); byAct[k].usd+=c.usd; byAct[k].n++; }
+  const acts=Object.entries(byAct).sort((a,b)=>b[1].usd-a[1].usd), maxA=Math.max(...acts.map(a=>a[1].usd),0)||1;
+  if(acts.length){
+    h+=`<section><h4>By activity <span>model calls only</span></h4>`;
+    for(const [k,v] of acts){
+      const ti=costTip(`<b>${ACT_LABEL[k]||esc(k)}</b><br>${usd(v.usd)} · ${v.n} calls<br>${usd(v.usd/v.n)} per call<br>${Math.round(100*v.usd/(T.textUSD||1))}% of model cost`);
+      h+=`<div class="crow" data-ti="${ti}"><div class="clab"><span>${ACT_LABEL[k]||esc(k)}</span><small>${v.n}</small></div>`
+        +`<div class="ctrack"><div class="cbar"><span class="seg t end" style="width:${84*v.usd/maxA}%"></span><em>${usd(v.usd)}</em></div></div></div>`;
+    }
+    h+=`</section>`;
+  }
+  // By day and night: columns in game order.
+  const byP={};
+  for(const c of calls){ const p=c.p||''; (byP[p]=byP[p]||{usd:0,n:0,acts:{}}); byP[p].usd+=c.usd; byP[p].n++; byP[p].acts[c.k||'']=(byP[p].acts[c.k||'']||0)+c.usd; }
+  const phases=Object.entries(byP).sort((a,b)=>phaseKey(a[0])-phaseKey(b[0])), maxP=Math.max(...phases.map(p=>p[1].usd),0)||1;
+  if(phases.length){
+    h+=`<section><h4>By day and night <span>model calls only</span></h4><div class="ccols">`;
+    for(const [p,v] of phases){
+      const top=Object.entries(v.acts).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,u])=>`${ACT_LABEL[k]||esc(k)} ${usd(u)}`).join('<br>');
+      const ti=costTip(`<b>${phaseName(p)}</b><br>${usd(v.usd)} · ${v.n} calls<br>${top}`);
+      h+=`<div class="ccol" data-ti="${ti}"><div class="cwell"><em>${usd(v.usd)}</em><div class="cstick" style="height:${Math.max(2,82*v.usd/maxP)}%"></div></div><b>${esc(p||'?')}</b></div>`;
+    }
+    h+=`</div></section>`;
+  }
+  // Cost per call: one dot per call, a row per model, median tick.
+  const models=rows.filter(r=>calls.some(c=>c.m===r.model)).map(r=>r.model);
+  if(models.length){
+    h+=`<section><h4>Cost per call <span>each dot is one model call · line = median</span></h4><div id="cstrip"></div></section>`;
+  }
+  // Table view.
+  h+=`<details class="ctable"><summary>Table</summary><table><thead><tr><th>Model</th><th>Calls</th><th>Prompt tokens</th><th>From cache</th>`
+    +`<th>Thinking / call</th><th>Output</th><th>Model $</th><th>Voice $</th><th>Total</th></tr></thead><tbody>`
+    +rows.map(r=>`<tr><td>${esc(r.model)}</td><td>${r.calls}</td><td>${kfmt(r.in)}</td><td>${r.in?Math.round(100*(r.cached||0)/r.in)+'%':'—'}</td>`
+      +`<td>${r.calls?kfmt((r.reasoning||0)/r.calls):'—'}</td><td>${kfmt(r.out)}</td><td>${usd(r.textUSD)}</td><td>${usd(r.voiceUSD)}</td><td>${usd(r.totalUSD)}</td></tr>`).join('')
+    +`</tbody></table></details></div>`;
+  const pnl=overlay.querySelector('.costpanel'), keep=pnl?pnl.scrollTop:0, open=!!(pnl&&pnl.querySelector('details[open]'));
+  overlay.innerHTML=h;
+  const np=overlay.querySelector('.costpanel'); np.scrollTop=keep; if(open){ const dt=np.querySelector('details'); if(dt) dt.open=true; }
+  if(models.length) drawCostStrip(models, calls);
+  wireCostPanel();
+}
+function drawCostStrip(models, calls){
+  const host=$('#cstrip'); if(!host) return;
+  const W=Math.max(320, host.clientWidth), LAB=170, R=4, ROW=26, PADR=18, top=6;
+  const maxC=Math.max(...calls.map(c=>c.usd))||1;
+  const nice=[0.001,0.002,0.005,0.01,0.02,0.05,0.1,0.2,0.5,1,2,5].find(s=>maxC/s<=5)||1;
+  const xMax=Math.ceil(maxC/nice)*nice, X=v=>LAB+(W-LAB-PADR)*v/xMax, H=top+models.length*ROW+22;
+  let s=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+  for(let v=0; v<=xMax+1e-9; v+=nice){
+    s+=`<line class="g" x1="${X(v)}" x2="${X(v)}" y1="${top}" y2="${H-20}"/><text class="ax" x="${X(v)}" y="${H-6}" text-anchor="middle">${v<1e-9?'$0':usd(v)}</text>`;
+  }
+  models.forEach((m,i)=>{
+    const cy=top+i*ROW+ROW/2, mine=calls.filter(c=>c.m===m);
+    s+=`<text class="ml" x="${LAB-10}" y="${cy+4}" text-anchor="end">${esc(m)}</text>`;
+    mine.forEach((c,j)=>{
+      const jit=((j*7919)%9-4)*1.3;   // fixed jitter so redraws don't shuffle the dots
+      const ti=costTip(`<b>${esc(m)}</b>${c.s!=null?' · seat '+(c.s+1):''}<br>${ACT_LABEL[c.k||'']||esc(c.k)} · ${phaseName(c.p)}`
+        +`<br>${usd(c.usd)}<br>prompt ${kfmt(c.in)} (${kfmt(c.c)} cached)<br>thinking ${kfmt(c.r)} · output ${kfmt(c.o)}`);
+      s+=`<circle class="dot" data-ti="${ti}" cx="${X(c.usd).toFixed(1)}" cy="${(cy+jit).toFixed(1)}" r="${R}"/>`;
+    });
+    const md=X(median(mine.map(c=>c.usd)));
+    s+=`<line class="med" x1="${md}" x2="${md}" y1="${cy-9}" y2="${cy+9}"/>`;
+  });
+  host.innerHTML=s+`</svg>`;
+}
+function wireCostPanel(){
+  const c=$('#costClose'); if(c) c.onclick=closeOverlay;
+  const pnl=overlay.querySelector('.costpanel'); if(!pnl) return;
+  let tip=$('#costTip'); if(!tip){ tip=document.createElement('div'); tip.id='costTip'; document.body.appendChild(tip); }
+  pnl.onmousemove=e=>{ const el=e.target.closest('[data-ti]');
+    if(!el){ tip.style.display='none'; return; }
+    tip.innerHTML=costTips[+el.dataset.ti]||''; tip.style.display='block';
+    const x=Math.min(e.clientX+14, innerWidth-tip.offsetWidth-8), y=Math.min(e.clientY+14, innerHeight-tip.offsetHeight-8);
+    tip.style.left=x+'px'; tip.style.top=y+'px'; };
+  pnl.onmouseleave=()=>{ tip.style.display='none'; };
+}
+if(costBtn) costBtn.addEventListener('click',()=>{ overlay.classList.contains('on')&&costView ? closeOverlay() : openCostPanel(); });
+refreshCostBtn();
+
 function openTalksViewer(){
   const byDay={};
   talkOrder.forEach(id=>{ const t=talkThreads[id]; if(t){ (byDay[t.day]=byDay[t.day]||[]).push(t); } });
@@ -4621,6 +4885,7 @@ document.addEventListener('keydown',e=>{
   else if(k==='n'){ e.preventDefault(); if(!e.repeat) startPhaseHold(); }   // HOLD a full second — see startPhaseHold
   else if(k==='g'){ e.preventDefault(); if(!e.repeat) startEndHold(); }     // HOLD a full second to END the game
   else if(k==='p'){ e.preventDefault(); overlay.classList.contains('on')?closeOverlay():openTalksViewer(); }
+  else if(k==='c'){ e.preventDefault(); overlay.classList.contains('on')?closeOverlay():openCostPanel(); }
   else if(k==='h'){ e.preventDefault(); document.body.classList.toggle('bare3d'); }   // hide all UI → just the 3D backdrop
   else if(k==='escape'){ if(window.__closeSettings) window.__closeSettings(); if(document.body.classList.contains('bare3d')) document.body.classList.remove('bare3d'); closeOverlay(); closeMenu(); closeChat(); cancelPending(); cancelBluff(); }
 });
@@ -4792,6 +5057,7 @@ function handle(evt){
       if(evt.winner && !isEnded()){ gameWinner=evt.winner; postgame=true; revealMode=true; document.body.classList.add('reveal'); revealed.clear(); Object.keys(seats).map(Number).forEach(s=>revealed.add(s)); nomination=null; nomPending=null; renderHub(); renderHdrCtl(); }
       renderDayFlow(); renderHdrCtl();   // day/night just changed — re-gate day-flow bar + lifecycle
       break; }
+    case 'cost': costLive(evt); break;
     case 'thinking': { if(evt.active) thinkingSeats.set(evt.seat, evt.what||'speak'); else thinkingSeats.delete(evt.seat); renderThinkbar(); paintSeatStates(); break; }
     case 'stream_start': streamStart(evt); break;
     case 'stream_delta': streamDelta(evt); break;
