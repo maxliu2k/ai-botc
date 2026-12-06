@@ -1,79 +1,284 @@
 # Clocktower Arena
 
-A Blood on the Clocktower table where every seat is a different frontier model,
-refereed by a human Storyteller through a browser UI.
+A game of [Blood on the Clocktower](https://bloodontheclocktower.com) (Trouble
+Brewing) where every player is an AI model and **you are the Storyteller**.
 
-Twelve model aliases are available; eight are dealt by default. Each seat knows
-only what it has seen and been told, talks to other seats in
-private whispers the rest of the table never sees, argues in public discussion, and
-votes. Seats speak aloud through per-model ElevenLabs voices. Behind the town
-square, a procedurally generated city renders in a Web Worker.
+You run the game from a browser page: deal the roles, give night information,
+open public discussion and whisper rounds, run nominations and votes, and call
+the winner. The AI players talk, lie, whisper to each other in private, and
+vote. They can speak out loud through per-model voices, and a 3D city turns
+slowly behind the board.
 
-## Running it
+---
 
-```bash
+## Quick start
+
+You need three things:
+
+1. **Python 3.11 or newer.** Check with `python --version`.
+2. **An [OpenRouter](https://openrouter.ai) API key**, with a few dollars of
+   credit on it. Every AI player is called through OpenRouter.
+3. **This repository** on your computer.
+
+Then run the commands for your system. All of them run from the repository folder.
+
+### Windows (PowerShell)
+
+```powershell
+cd path\to\ai-botc
+python -m venv .venv
+.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+New-Item -ItemType Directory -Force keys
+Set-Content -Path keys\openkey.txt -Value 'sk-or-v1-PASTE-YOUR-KEY-HERE' -Encoding ascii -NoNewline
+python -m uvicorn app.botc_server:app --port 8010
 ```
+
+If PowerShell refuses to run `Activate.ps1`, run
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once and try again.
+
+### macOS / Linux
 
 ```bash
-uvicorn app.botc_server:app --port 8010
+cd path/to/ai-botc
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+mkdir -p keys
+printf '%s' 'sk-or-v1-PASTE-YOUR-KEY-HERE' > keys/openkey.txt
+python -m uvicorn app.botc_server:app --port 8010
 ```
 
-Then open <http://127.0.0.1:8010/>. There is no `__main__` block — launch it
-through uvicorn.
+### Open the page
 
-For a run with no API keys and no network calls, POST to `/start` with
-`{"use_llm": false}`; every seat is played by the built-in heuristic agent.
+When the terminal says `Uvicorn running on http://127.0.0.1:8010`, open
+**<http://127.0.0.1:8010/>** in your browser. Leave the terminal open: closing it
+stops the game server.
+
+Next time you only need to activate the environment and run the last command:
+`.venv\Scripts\Activate.ps1` (or `source .venv/bin/activate`), then the
+`python -m uvicorn ...` line. There is no `python app/botc_server.py`; the server
+is always started through uvicorn.
+
+> **The role icons will show as broken images at first.** They are not included,
+> for licensing reasons. The game works without them, and
+> [Character art](#character-art) explains how to add your own copies.
+
+---
+
+## Your first game
+
+You play the Storyteller, so nothing happens until you do it. A typical game:
+
+1. **Choose the players: press `1`.** This opens the seat manager. Set how many
+   seats (5 to 15) and which model sits in each. The page starts with the eight
+   cheap [rainbow seats](#the-rainbow-seats). Swap in the big models when you
+   want stronger, pricier play.
+2. **Deal: press `5`.** This opens the bag builder. Pick the characters for this
+   game; the counts at the top say how many of each team the player count needs.
+   Then click **Deal & open grimoire**. Each seat's token now shows its true
+   character.
+3. **Night 1.** Click a player's square to open your **private chat** with them.
+   Tell each one what they learn ("You are the Empath. You learn 1.") and ask
+   for their night choices ("Poisoner, who do you poison?"). They answer in plain
+   words. You apply the effects yourself, as a real Storyteller would.
+4. **Advance to day: hold `N` for a second.** Holding `N` again later goes back to
+   night.
+5. **Run the day** with the bar at the bottom of the board:
+   - **Public discussion**: the players take turns at the table; a player can pass.
+   - **Whispers**: private rounds where players message one or two others. Use
+     **−** and **+** to set how many rounds. Fewer rounds are needed as the game
+     goes on, and the last day usually needs none.
+   - **Nominations**: one pass around the table. A player can nominate or pass.
+     When someone is nominated, click tokens to raise or lower their votes.
+6. **Repeat** night and day until a side wins.
+7. **End the game: hold `G`.** Choose who won. Then click each player to turn
+   their token face up and hear their post-game thoughts.
+
+### Controls
+
+| Key or action | What it does |
+| --- | --- |
+| `1` | Seat manager: how many players and which models |
+| `5` | Bag builder: pick the characters and deal |
+| hold `N` | Switch between night and day |
+| hold `G` | End the game and reveal everyone |
+| `P` | Every whisper so far |
+| `C` | Game cost panel |
+| `H` | Hide everything except the 3D backdrop |
+| `Esc` | Close panels |
+| Click a player's square | Private chat with that player |
+| Click the top half of a token | Kill / revive |
+| Click the bottom half of a token | Add a reminder token |
+| Right-click a player's square | Start a nomination by them (then pick who) |
+| Right-click a token | Change their character |
+| ⚙ in the header | Settings: keybinds, voice, 3D frame rate |
+
+The game saves itself after every change. If you restart the server or reload
+the page, click **Resume game** in the header to pick up where you left off.
+Finished and aborted games are kept in `app/games/`.
+
+---
+
+## What it costs
+
+You pay OpenRouter (and ElevenLabs, if you turn voices on). The dollar amount in
+the page header is this game's running total. Click it, or press `C`, for the
+breakdown: cost per model, per activity (discussion, whispers, night...), per
+day and night, and the cost of every single call.
+
+Rough figures from real games:
+
+- **The eight rainbow seats** (the default): a few cents for a whole game.
+- **A table of eight frontier models**: one game cost $3.36 by Day 3. Prompt
+  caching and shorter thinking have been added since, which should roughly
+  halve that.
+- **Voices**: about $0.50 a game on top.
+
+The cost depends mostly on which models sit at the table and how many
+discussion and whisper rounds you run.
+
+---
+
+## Troubleshooting
+
+**`python` is not recognised / not found.** Install Python 3.11+ from
+[python.org](https://www.python.org/downloads/). On Windows, tick *Add Python to
+PATH* in the installer. On macOS and Linux, use `python3` instead.
+
+**`No module named uvicorn` (or `fastapi`, `openai`).** The virtual environment is
+not active, or the install was skipped. Activate it (see above) and run
+`pip install -r requirements.txt` again.
+
+**`address already in use` / port 8010 is taken.** Another server is still
+running, probably in another terminal. Close it, or start this one on another
+port with `--port 8020` and open <http://127.0.0.1:8020/>.
+
+**An AI player shows an error instead of talking.**
+- *"OpenRouter-only model"* or *401*: the key is missing or wrong. Check that
+  `keys/openkey.txt` holds only the key: no quotes, no spaces, nothing else.
+  A file saved by Notepad as "UTF-8 with BOM" also breaks it; the commands
+  above write it correctly.
+- *402*: the OpenRouter account is out of credit. Add some at
+  <https://openrouter.ai/credits>.
+- *Timeout*: a model provider was slow, so that player skips the turn. It
+  usually clears up by the next one.
+
+**Broken images on the tokens.** The character art is not in this repository.
+See [Character art](#character-art).
+
+**No voices.** Voices are optional and off until you add an ElevenLabs key
+(`keys/11key.txt`) and turn them on with the 🔊 button.
+
+**The page is slow or the fan spins up.** Open ⚙ and set *Background* to 15 fps
+or *Paused*. The 3D city is the heaviest part of the page.
+
+**I want to test without spending anything.** Send a POST to `/start` with
+`{"use_llm": false}`. That runs a game on its own, with no Storyteller, where
+every seat is played by the built-in rule-based agent and no API is called.
+
+---
 
 ## API keys
 
-Keys are read from a `keys/` directory at the repository root, or from the
-environment if the variable is set. **`keys/` is gitignored** and must stay that
-way — the files in it are live credentials.
+Keys are read from a `keys/` folder at the repository root, or from an
+environment variable if one is set. Each file holds just the key, on one line.
+**`keys/` is gitignored and must stay that way**: the files in it are live
+credentials.
 
 | File | Environment variable | Used for |
 | --- | --- | --- |
-| `keys/openkey.txt` | `OPENROUTER_API_KEY` | Every model, via OpenRouter. The main path. |
-| `keys/claudekey.txt` | `ANTHROPIC_API_KEY` | First-party Sonnet / Opus / Haiku |
-| `keys/geminikey.txt` | `GEMINI_API_KEY` | First-party Flash / Pro |
-| `keys/gptkey.txt` | `OPENAI_API_KEY` | First-party GPT aliases |
-| `keys/11key.txt` | `ELEVENLABS_API_KEY` | Voice narration (optional) |
+| `keys/openkey.txt` | `OPENROUTER_API_KEY` | Every model, via OpenRouter. **The only one you need.** |
+| `keys/11key.txt` | `ELEVENLABS_API_KEY` | Spoken voices (optional) |
+| `keys/claudekey.txt` | `ANTHROPIC_API_KEY` | First-party Anthropic, used only without an OpenRouter key |
+| `keys/geminikey.txt` | `GEMINI_API_KEY` | First-party Gemini, used only without an OpenRouter key |
+| `keys/gptkey.txt` | `OPENAI_API_KEY` | First-party OpenAI, used only without an OpenRouter key |
 
-Nine of the twelve aliases are OpenRouter-only and will raise rather than
-silently degrade if no OpenRouter key is present. Voice narration is the one
-genuinely optional key: without it the arena runs silently.
+Most models are available only through OpenRouter. Without an OpenRouter key,
+those seats raise an error rather than quietly playing worse.
+
+---
+
+## The models
+
+The seat manager (`1`) offers two kinds of player:
+
+- **Eight rainbow seats** (Red, Orange, Yellow, Green, Cyan, Blue, Purple,
+  Magenta). All eight run the same cheap model. These are the default.
+- **Fifteen named frontier models**, each a different model: GPT-6.2 Sol,
+  GPT-6.1 Terra, GPT-6.2 Astra, Claude Sonnet 5.5, Claude Opus 5.5,
+  Claude Fable 5.2, Gemini 3.8 Flash, Gemini 3.1 Pro, DeepSeek V4 Pro, Kimi K3.1
+  Pro, GLM 5.3, Grok 4.7, Muse Spark 1.3, Muse Wonder and Qwen4 Max.
+
+Model IDs, reasoning effort and provider routing for each live in
+`app/avalon.py` (`OPENROUTER_MODEL_BY_ALIAS`, `REASONING_PIN`, `PROVIDER_PIN`).
+Every player is told to keep its hidden thinking short, which keeps turns fast
+and cheap. The Claude and Gemini seats also use prompt caching, so each turn
+re-reads most of its prompt from cache at a fraction of the price.
+
+### The rainbow seats
+
+All eight rainbow seats run the **same** model, `qwen/qwen3.8-flash`, through
+OpenRouter. Running one model eight times, rather than eight different ones, is
+the point: persona and private information are then the only things separating
+the seats. Set `BOTC_RAINBOW_MODEL` to point them at another OpenRouter model.
+
+| Seat | Colour | Manner |
+| --- | --- | --- |
+| `Red` | #e6314a | Blunt and forward |
+| `Orange` | #ef7f1a | Warm and talkative |
+| `Yellow` | #e3c317 | Cheerful and a little scattered, but you remember exactly what people claimed and you bring up old contradictions at awkward moments. |
+| `Green` | #3aad4e | Steady and evidence-driven |
+| `Cyan` | #17aebc | Precise and a little cold |
+| `Blue` | #3070d4 | Calm and organised |
+| `Purple` | #8b3fd4 | Quiet and watchful |
+| `Magenta` | #d6339c | Contrarian and provocative |
+
+Personas describe *how* a seat argues, never what it knows and never its
+alignment; the game deals that. A persona that leaked team information would
+hand the table a free read.
+
+A call costs about $0.0001-0.0002 ($0.15/M in, $0.47/M out), so a full game runs
+to a few cents, and turns come back in seconds.
+
+Qwen3.8 Flash is a **reasoning** model, and on OpenRouter its reasoning shares
+`max_tokens` with the answer: a 120-token call once came back empty because it
+spent the whole budget thinking. So the rainbow seats are pinned to
+`reasoning: {effort: "low"}`, and `call_model_json` gives their structured
+calls (votes, night targets) at least 1,600 tokens. Both are harmless if you
+point `BOTC_RAINBOW_MODEL` at a non-reasoning model.
+
+---
 
 ## Character art
 
-**The role icons are not in this repository, and the UI will show broken images
-until you supply them.** Everything else works -- the game, the voices, the 3D
-backdrop -- only the token art is missing.
+**The role icons are not in this repository, and the tokens show broken images
+until you supply them.** Everything else works: the game, the voices, the 3D
+backdrop. Only the token art is missing.
 
 They are left out deliberately. The icons are The Pandemonium Institute's
 original visual assets, and [TPI's Terms of
-Use](https://bloodontheclocktower.com/pages/terms-of-use) state you are "not
+Use](https://bloodontheclocktower.com/pages/terms-of-use) say you are "not
 permitted to commercialise, monetise, or distribute the original visual assets
 for Blood on the Clocktower", nor to "incorporate them into any digital tool or
-app, online or otherwise". That rules out shipping them here regardless of
-whether the project makes any money. The same policy does approve "use of the
-original visual assets for your own personal use, fan art, or other creative
-personal projects" -- so obtaining a copy for your own local install is fine.
-Each user fetching their own copy is the arrangement the policy allows; this
-repo redistributing them is not.
+app, online or otherwise". That rules out shipping them here, whether or not
+the project makes money. The same policy approves "use of the original visual
+assets for your own personal use, fan art, or other creative personal projects",
+so getting a copy for your own local install is fine.
 
-`ccc.png` **is** included: that is TPI's Community Created Content badge, which
+`ccc.png` **is** included. It is TPI's Community Created Content badge, which
 the [Community Created Content
 Policy](https://bloodontheclocktower.com/pages/community-created-content-policy)
-explicitly grants permission to use.
+explicitly allows.
 
 ### What to put where
 
-Drop the files in `app/static/botc/`. The UI builds each path as
-`/assets/<character_id>_<g|e>.webp`, where `g` is the good-team recolour and `e`
-the evil one -- so `baron_g.webp`, `baron_e.webp`, and so on. Every role needs
+Put the files in `app/static/botc/`. The page loads each one as
+`/assets/<character_id>_<g|e>.webp`, where `g` is the good-team colouring and `e`
+the evil one: `baron_g.webp`, `baron_e.webp`, and so on. Every role needs
 both, because a role's alignment can change mid-game.
 
-Twenty-two roles, the Trouble Brewing script:
+The 22 Trouble Brewing roles:
 
 | | |
 | --- | --- |
@@ -82,12 +287,12 @@ Twenty-two roles, the Trouble Brewing script:
 | **Minions** | `poisoner` `spy` `scarletwoman` `baron` |
 | **Demon** | `imp` |
 
-Plus one more, `custom.webp` -- the generic gold squiggle shown for a role the
-UI does not recognise. That makes 45 files in total (22 x 2, plus `custom`).
+Plus `custom.webp`, the generic gold squiggle shown for a role the page does not
+recognise. That makes 45 files (22 × 2, plus `custom`).
 
-Source them from the official Blood on the Clocktower app or the official
-online Grimoire, both of which serve the current icon set. Save each at roughly
-400x400 with transparency.
+Get them from the official Blood on the Clocktower app or the official online
+Grimoire, both of which serve the current icon set. Save each at roughly
+400×400 with transparency.
 
 ### Check what you are missing
 
@@ -103,104 +308,57 @@ print('missing:', ' '.join(missing) if missing else 'none')
 "
 ```
 
-## The rainbow seats
+---
 
-Eight seats run the **same** model, `qwen/qwen3.8-flash`, through OpenRouter.
-Running one model eight times rather than eight different ones is the point: it
-leaves persona and private information as the only things separating the seats.
+## For developers
 
-They are the default lineup, so pressing **5** deals them. All you need is
-`keys/openkey.txt` (or `OPENROUTER_API_KEY`).
-
-| Seat | Colour | Manner |
-| --- | --- | --- |
-| `Red` | #e6314a | Blunt and forward |
-| `Orange` | #ef7f1a | Warm and talkative |
-| `Yellow` | #e3c317 | Cheerful and a little scattered, but you remember exactly what people claimed and you bring up old contradictions at awkward moments. |
-| `Green` | #3aad4e | Steady and evidence-driven |
-| `Cyan` | #17aebc | Precise and a little cold |
-| `Blue` | #3070d4 | Calm and organised |
-| `Purple` | #8b3fd4 | Quiet and watchful |
-| `Magenta` | #d6339c | Contrarian and provocative |
-
-Each seat's colour is its identity throughout the UI -- avatar tile, nametag,
-and the Qwen logo it wears. Supply `app/logos/qwen.png`; without it a seat falls
-back to a text badge.
-
-Personas describe *how* a seat argues, never what it knows and never its
-alignment -- the game deals that. A persona that leaked team information would
-hand the table a free read.
-
-### Cost and speed
-
-About **$0.0001-0.0002 per call** ($0.15/M in, $0.47/M out), so a full game runs
-to a few cents. Turns come back in seconds.
-
-An earlier version ran these seats against a local Ollama instance. It worked,
-but the arithmetic did not: a ~5,000-token belief grimoire at the single-digit
-tokens/sec an integrated GPU manages is roughly twenty minutes, which put a day
-cycle into the hours. `BOTC_RAINBOW_MODEL` overrides the model if you want to
-point the eight somewhere else.
-
-### One thing to know about this model
-
-Qwen3.8 Flash is a **reasoning** model, and on OpenRouter the reasoning shares
-`max_tokens` with the answer. Measured: a 120-token call produced **zero
-characters** -- it spent the whole budget thinking and returned an empty string,
-which the strict-JSON path then burns retries on.
-
-Two guards are in place, so this should not bite you:
-
-* the eight aliases are pinned to `reasoning: {effort: "low"}`;
-* `call_model_json` floors their budget at 1,600 tokens, because the tightest
-  schema calls (vote, partner pick, night targets) ask for only 700 and have no
-  room left for the JSON itself once reasoning has taken its share.
-
-If you point `BOTC_RAINBOW_MODEL` at a non-reasoning model, both guards are
-harmless -- a ceiling only costs the tokens actually generated.
-
-## Layout
+### Layout
 
 ```
 app/
-  botc.py            engine — roles, night order, win conditions
-  botc_agents.py     LLM seat agents (speak / nominate / vote / night)
+  botc.py            engine: roles, night order, win conditions
+  botc_agents.py     AI seat prompts (speak / whisper / nominate / vote / night)
   botc_server.py     FastAPI app + the entire browser UI, inline
-  avalon.py          provider client layer — call_model_json, streaming, usage
+  avalon.py          provider client: call_model_json, streaming, caching, usage
   model_registry.py  alias -> provider model ID tables
-  static/botc/       3D city Web Worker (role art goes here -- see above)
+  static/botc/       3D city Web Worker (role art goes here, see above)
   logos/             per-model seat avatars
-  test_botc.py       engine tests
-keys/                gitignored; see above
+  games/             finished and aborted games (gitignored)
+  test_botc.py       tests
+keys/                API keys (gitignored, see above)
+TABLE_PLAN.md        how real tables play, and what the arena changed to match
 ```
 
 `botc_server.py` holds the UI as one inline HTML string rather than separate
-asset files. It is a large module for that reason.
+asset files, which is why it is a large module. The running game is saved to
+`app/.botc_autosave.json` after every change. Set `BOTC_AUTOSAVE` to another
+path to run a second server, for example a test one, without touching the real
+save.
 
-`avalon.py` is the shared provider client — `call_model_json`,
-`stream_model_text`, and usage accounting all live there. It also still carries
-the Avalon game logic it was named for, which this project does not use; see
-Provenance.
+`avalon.py` is the shared provider client: `call_model_json`,
+`stream_model_text`, prompt caching and usage accounting all live there. It also
+still carries the Avalon game logic it was named for, which this project does
+not use; see Provenance.
 
-## Tests
+### Tests
 
-No pytest dependency. The suite is plain `test_*` functions:
+There is no pytest dependency. The suite is plain `test_*` functions:
 
 ```bash
 python -c "import inspect, asyncio, app.test_botc as t; [ (asyncio.run(f()) if inspect.iscoroutinefunction(f) else f()) for n,f in inspect.getmembers(t, inspect.isfunction) if n.startswith('test_') ]; print('ok')"
 ```
 
-## Provenance
+### Provenance
 
-Extracted from a larger multi-mode arena that also hosted Mafia, Secret Hitler,
+Extracted from a larger multi-mode arena that also hosted Mafia, Secret Hitler
 and Avalon. The extraction dropped `mafia.py`, `mafia_memory.py`,
 `secret_hitler.py`, the multi-mode `server.py`, and `db.py` (a SQLite layer only
 the seminar mode used). `agents.py` shrank from ~148KB of seminar-orchestration
 machinery to the ~90-line `model_registry.py`, because the Clocktower code
 referenced exactly four tables from it.
 
-`avalon.py` came across whole and is the one piece of remaining dead weight: the
-Clocktower arena uses nine symbols from it, all in the provider-client layer,
-but the Avalon game logic still ships alongside them. Splitting the two is the
-obvious next cleanup and was deliberately not attempted here — the engine tests
-would not catch a subtle break in the client layer.
+`avalon.py` came across whole and is the one remaining piece of dead weight: the
+Clocktower arena uses only its provider-client layer, but the Avalon game logic
+still ships alongside it. Splitting the two is the obvious next cleanup. It was
+deliberately not attempted here, because the engine tests would not catch a
+subtle break in the client layer.
