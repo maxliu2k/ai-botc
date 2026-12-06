@@ -129,7 +129,8 @@ day and night, and the cost of every single call.
 
 Rough figures from real games:
 
-- **The eight rainbow seats** (the default): a few cents for a whole game.
+- **The eight rainbow seats** (the default): about $0.16 for a long game
+  (315 calls).
 - **A table of eight frontier models**: one game cost $3.36 by Day 3. Prompt
   caching and shorter thinking have been added since, which should roughly
   halve that.
@@ -218,10 +219,12 @@ re-reads most of its prompt from cache at a fraction of the price.
 
 ### The rainbow seats
 
-All eight rainbow seats run the **same** model, `qwen/qwen3.8-flash`, through
-OpenRouter. Running one model eight times, rather than eight different ones, is
-the point: persona and private information are then the only things separating
-the seats. Set `BOTC_RAINBOW_MODEL` to point them at another OpenRouter model.
+All eight rainbow seats run the **same** model, Meta's Muse Spark 1.3
+Contributor (`meta/muse-spark-1.3-contributor`), through OpenRouter. Running one
+model eight times, rather than eight different ones, is the point: persona and
+private information are then the only things separating the seats. Set
+`BOTC_RAINBOW_MODEL` to point them at another OpenRouter model; before December
+2026 the default was `qwen/qwen3.8-flash`.
 
 | Seat | Colour | Manner |
 | --- | --- | --- |
@@ -238,12 +241,12 @@ Personas describe *how* a seat argues, never what it knows and never its
 alignment; the game deals that. A persona that leaked team information would
 hand the table a free read.
 
-A call costs about $0.0001-0.0002 ($0.15/M in, $0.47/M out), so a full game runs
-to a few cents, and turns come back in seconds.
+The model costs $0.10 per million tokens in and $0.20 out. In a real game that
+came to about $0.0005 a call: $0.16 for 315 calls. Turns come back in seconds.
 
-Qwen3.8 Flash is a **reasoning** model, and on OpenRouter its reasoning shares
-`max_tokens` with the answer: a 120-token call once came back empty because it
-spent the whole budget thinking. So the rainbow seats are pinned to
+It is a **reasoning** model, and on OpenRouter the reasoning shares
+`max_tokens` with the answer: with the previous default, a 120-token call came
+back empty because it spent the whole budget thinking. So the rainbow seats are pinned to
 `reasoning: {effort: "low"}`, and `call_model_json` gives their structured
 calls (votes, night targets) at least 1,600 tokens. Both are harmless if you
 point `BOTC_RAINBOW_MODEL` at a non-reasoning model.

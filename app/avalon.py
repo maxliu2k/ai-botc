@@ -234,9 +234,9 @@ def _chat_messages(alias: str, system_prompt: str, user_prompt: str) -> List[Dic
 REASONING_PIN = {
     "Sol": "medium", "Terra": "medium",
     "Sonnet": "medium", "Opus": "medium", "Fable": "medium",
-    # Qwen3.8 Flash is a reasoning model and the reasoning shares max_tokens with the
-    # answer. Left unpinned at the smaller budgets it spends the lot thinking and
-    # returns an EMPTY string -- measured: 120 tokens produced 0 characters.
+    # The rainbow model (Muse Spark 1.3 Contributor; Qwen3.8 Flash before it) reasons, and the
+    # reasoning shares max_tokens with the answer. Left unpinned at the smaller budgets it can
+    # spend the lot thinking and return an EMPTY string (measured on Qwen: 120 tokens, 0 chars).
     **{_a: "low" for _a in model_registry.SHARED_MODEL_ALIASES},
     "Flash": "medium", "Pro": "medium",
     "DeepSeek": "medium", "Kimi": "medium", "GLM": "medium",

@@ -115,8 +115,9 @@ GEMINI_AGENT_NAMES = {
 # They were briefly wired to a local Ollama instance. That worked, but the
 # arithmetic did not: a ~5k-token belief grimoire at the single-digit tokens/sec
 # an integrated GPU manages is roughly twenty minutes, so a day cycle ran into
-# hours. The same model on OpenRouter costs $0.15/M in and $0.47/M out -- cents
-# for a whole game -- and returns in seconds.
+# hours. OpenRouter returns in seconds for cents a game. The model was Qwen3.8
+# Flash until 2026-12 and is now Meta's Muse Spark 1.3 Contributor ($0.10/M in,
+# $0.20/M out): about $0.0005 a call, $0.16 for 315 calls in a real game.
 #
 # The seats are named for colours so the models address each other as "Blue" or
 # "Magenta" rather than by a model name identical for all eight. Each carries a
@@ -128,7 +129,7 @@ GEMINI_AGENT_NAMES = {
 # Personas describe HOW a seat argues, never WHAT it knows and never its
 # alignment -- the game deals that. A persona that leaked team information would
 # hand the table a free read.
-RAINBOW_MODEL = os.environ.get("BOTC_RAINBOW_MODEL", "qwen/qwen3.8-flash")
+RAINBOW_MODEL = os.environ.get("BOTC_RAINBOW_MODEL", "meta/muse-spark-1.3-contributor")
 
 # colour: the seat's identity everywhere -- avatar tile, nametag, logo.
 RAINBOW_IDENTITIES: Dict[str, Dict[str, str]] = {
