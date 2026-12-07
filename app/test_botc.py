@@ -1192,6 +1192,36 @@ def test_cost_rows_keep_each_concurrent_seats_label():
     finally:
         avalon.USAGE.clear(); avalon.USAGE.update(saved_usage); avalon.CALLS[:] = saved_calls
 
+
+def test_seats_read_one_short_name_per_player():
+    """Day-3 game: the log said "Gemini 4 Neon", the vote lines said "Pro", and players shortened
+    "Kimi K3.1 Pro" to "Pro" as well, so one name meant two people. Everything a seat reads now
+    uses the model alias, with the seat number only when two seats share a model."""
+    from app import botc_agents
+    game = BotcGame(["Kimi K3.1 Pro", "Gemini 4 Neon", "Grok 4.7", "Grok 4.7", "Claude Opus 5.5"])
+    for p, alias in zip(game.state.players, ["Kimi", "Pro", "Grok", "Grok", "Opus"]):
+        p.model_alias = alias
+    assert [game.call_name(i) for i in range(5)] == ["Kimi", "Pro", "Grok 3", "Grok 4", "Opus"]
+
+    game.append_public(0, "I'm the Slayer.", "speak")
+    game.feed("Whisper from x", to=[1])            # a private line still reaches only its seat
+    log = game.seat_log(1)
+    assert "Kimi: I'm the Slayer." in log and "Kimi K3.1 Pro" not in log
+    _, system, user = botc_agents.LLMDayAgent().speak_prompt(game, 1)
+    assert "You are Pro, seat 2." in system
+    assert '"1": "Kimi"' in user and '"3": "Grok 3"' in user
+    assert "Gemini 4 Neon" not in system + user and "Kimi K3.1 Pro" not in system + user
+
+
+def test_a_tied_vote_empties_the_block():
+    game = BotcGame(SEATS_10[:8])
+    game.st_record_nomination(0, 1, [2, 3, 4, 5], on_block=True)
+    assert game.state.on_the_block == 1 and game.state.on_the_block_tally == 4
+    game.st_record_nomination(2, 3, [0, 4, 5], on_block=False)               # fewer: stays up
+    assert game.state.on_the_block == 1
+    game.st_record_nomination(4, 5, [0, 1, 2, 3], on_block=False, clear_block=True)   # tie
+    assert game.state.on_the_block is None and game.state.on_the_block_tally == 0
+
 if __name__ == "__main__":
     test_default_distribution_10()
     test_every_player_count_setup_is_legal()

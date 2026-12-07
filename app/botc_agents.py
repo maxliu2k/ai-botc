@@ -69,6 +69,15 @@ def _script_sheet() -> str:
     for label, team in groups:
         lines.append(f"{label}:")
         lines += [f"- {c.name}: {c.ability}" for c in botc.CHARACTERS.values() if c.team == team]
+    # The night order is printed on the real sheet too. Without it a seat guessed that the
+    # Fortune Teller acts before the Imp kills and demanded a dead FT's Night 2 result.
+    def order(attr: str) -> str:
+        cs = sorted((c for c in botc.CHARACTERS.values() if getattr(c, attr, 0) > 0),
+                    key=lambda c: getattr(c, attr))
+        return ", ".join(c.name for c in cs)
+    lines.append(f"NIGHT ORDER. First night: Minion info, Demon info, {order('firstNight')}. "
+                 f"Other nights: {order('otherNight')}. Someone killed before their turn in the "
+                 "order does not wake (except the Ravenkeeper, whom dying wakes).")
     return "\n".join(lines)
 
 
@@ -199,7 +208,7 @@ def is_silent(text: Any) -> bool:
 
 def _menu(game: "botc.BotcGame", ids: List[int]) -> str:
     """Render seat ids as ``1=o3, 4=Pro`` — 1-based, the same numbers on the ST's board."""
-    return ", ".join(f"{_seat_out(i)}={game.player(i).name}" for i in ids) or "(none)"
+    return ", ".join(f"{_seat_out(i)}={game.call_name(i)}" for i in ids) or "(none)"
 
 
 # Keys inside a night-info payload that hold a seat index (or a list of them).
@@ -310,7 +319,7 @@ class LLMNightAgent(botc.NightAgent):
                 f"need exactly {n} of legal seats {legal!r}"
             )
         game.feed(f"Night {game.state.night_number}, your action ({action}): "
-                  + ", ".join(game.player(t).name for t in picks), to=[player_id])
+                  + ", ".join(game.call_name(t) for t in picks), to=[player_id])
         return {"targets": picks, "reason": _clip(data.get("reason"), 300)}
 
 
@@ -359,7 +368,7 @@ def _day_count(game: "botc.BotcGame") -> Dict[str, Any]:
 
 def _who(game: "botc.BotcGame", seat: Any) -> Any:
     """'seat N Name' for a 0-based engine seat; passes anything else through."""
-    return f"seat {_seat_out(seat)} {game.player(seat).name}" if isinstance(seat, int) else seat
+    return f"seat {_seat_out(seat)} {game.call_name(seat)}" if isinstance(seat, int) else seat
 
 
 _MEMORY_NOTE = (
@@ -426,7 +435,7 @@ def _seat_brief(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
 def _seat_system(game: "botc.BotcGame", player_id: int) -> str:
     """The cached head of every call this seat makes: rules, voice, who it is."""
     p = game.player(player_id)
-    return (f"{RULES}{VOICE}{_MEMORY_NOTE}{_persona(p.name)}\n\nYou are {p.name}, seat {_seat_out(player_id)}.\n"
+    return (f"{RULES}{VOICE}{_MEMORY_NOTE}{_persona(p.name)}\n\nYou are {game.call_name(player_id)}, seat {_seat_out(player_id)}.\n"
             f"Your seat (JSON):\n{json.dumps(_seat_brief(game, player_id), ensure_ascii=False)}")
 
 
@@ -436,11 +445,11 @@ def _seat_status(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
     ctx: Dict[str, Any] = {
         "now": phase_line(game),
         "day": obs["day_number"],
-        "living": {str(_seat_out(i)): game.player(i).name for i in obs["living_player_ids"]},
+        "living": {str(_seat_out(i)): game.call_name(i) for i in obs["living_player_ids"]},
         "alive_count": obs["alive_count"],
         "execution_threshold": obs["execution_threshold"],
         "on_the_block": (None if obs["on_the_block"] is None else
-                         {"seat": _seat_out(obs["on_the_block"]), "name": game.player(obs["on_the_block"]).name,
+                         {"seat": _seat_out(obs["on_the_block"]), "name": game.call_name(obs["on_the_block"]),
                           "votes": obs["on_the_block_tally"]}),
         "nominations_today": [
             {"nominator": _who(game, n.get("nominator")), "nominee": _who(game, n.get("nominee")),
@@ -449,7 +458,7 @@ def _seat_status(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
             for n in obs["nominations_today"]
         ],
         "deaths": [
-            {"seat": _seat_out(d["player_id"]), "name": d.get("name"), "cause": d.get("cause"),
+            {"seat": _seat_out(d["player_id"]), "name": game.call_name(d["player_id"]), "cause": d.get("cause"),
              "when": (f"Night {d.get('night_number')}" if "NIGHT" in (d.get("phase") or "")
                       else f"Day {d.get('day_number')}")}
             for d in obs.get("deaths", [])
@@ -608,7 +617,7 @@ class LLMDayAgent(botc.DayAgent):
 
         if kind == "vote":
             nominee = request.get("nominee")
-            nominee_name = game.player(nominee).name if isinstance(nominee, int) else "?"
+            nominee_name = game.call_name(nominee) if isinstance(nominee, int) else "?"
             ctx = _seat_status(game, player_id)
             block = ctx["on_the_block"]
             need = max(ctx["execution_threshold"], (block["votes"] + 1) if block else 0)

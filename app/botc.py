@@ -538,6 +538,19 @@ class BotcGame:
     def player(self, player_id: int) -> BotcPlayer:
         return self.state.players[player_id]
 
+    def call_name(self, player_id: int) -> str:
+        """What the table calls this player in everything the seats read: the model's short
+        alias (Sol, Kimi, Pro...), plus the seat number when two seats share a model.
+
+        Full display names leaked two names per seat: the log said "Gemini 4 Neon" while the
+        Storyteller's vote lines (and the pronoun note) said "Pro", and players shortened
+        "Kimi K3.1 Pro" to "Pro" too, so one name meant two people and votes were misread."""
+        p = self.state.players[player_id]
+        base = p.model_alias or p.name
+        if sum(1 for q in self.state.players if (q.model_alias or q.name) == base) > 1:
+            return f"{base} {player_id + 1}"
+        return base
+
     def living_players(self) -> List[BotcPlayer]:
         return [p for p in self.state.players if p.alive]
 
@@ -761,9 +774,10 @@ class BotcGame:
                 return
 
     def st_record_nomination(self, nominator: int, nominee: int, voters: List[int],
-                             on_block: bool) -> Dict[str, Any]:
+                             on_block: bool, clear_block: bool = False) -> Dict[str, Any]:
         """Record a nomination the ST ran: who nominated whom, the raised hands, and whether
-        the ST put the nominee on the block (Mark) or not (Close)."""
+        the ST put the nominee on the block (Mark) or not (Close). ``clear_block``: the vote
+        tied whoever was up, which empties the block (nobody dies)."""
         st = self.state
         self.player(nominator), self.player(nominee)          # validate both seats
         hands = sorted({int(v) for v in voters})
@@ -778,6 +792,9 @@ class BotcGame:
         if on_block:
             st.on_the_block = nominee
             st.on_the_block_tally = len(hands)
+        elif clear_block:
+            st.on_the_block = None
+            st.on_the_block_tally = 0
         return rec
 
     # ---- Storyteller controls (human-driven grimoire editing) -------------
@@ -932,7 +949,7 @@ class BotcGame:
             "kind": kind,
         }
         self.state.public_log.append(entry)
-        self.feed(f"{entry['speaker_name']}: {entry['text']}")
+        self.feed(f"{'Storyteller' if is_st else self.call_name(speaker_id)}: {entry['text']}")
         return entry
 
     def feed(self, text: str, to: Optional[List[int]] = None) -> None:
@@ -1044,7 +1061,7 @@ class BotcGame:
             # is (official rules: the Demon learns its Minions, not their characters).
             obs["known_evil"] = [
                 {"player_id": q.player_id, "short_id": avalon.public_player_id(q.name),
-                 "name": q.name, "team": q.team}
+                 "name": self.call_name(q.player_id), "team": q.team}
                 for q in self.state.players if q.team in EVIL_TEAMS and q.player_id != player_id
             ]
             demon_seat = self.state.grimoire.demon_seat
@@ -1693,8 +1710,8 @@ async def run_whisper_round(game: BotcGame, agent: DayAgent, *, round_no: int = 
         entry = {"day": day, "turn": turn, "round": round_no, "kind": "whisper",
                  "participants": [seat, *to], "speaker_id": seat, "speaker_name": name, "text": text}
         game.state.whisper_log.append(entry)
-        names = " and ".join(game.player(t).name for t in to)
-        game.feed(f"Whisper from {name} to {names}: {text}", to=[seat, *to])
+        names = " and ".join(game.call_name(t) for t in to)
+        game.feed(f"Whisper from {game.call_name(seat)} to {names}: {text}", to=[seat, *to])
         _emit(on_whisper, entry)
 
     for wave in whisper_waves([p.player_id for p in game.state.players], game.rng):
@@ -1769,12 +1786,12 @@ async def run_slayer_window(game: BotcGame, agent: DayAgent, *, on_public=None, 
         if not isinstance(target, int) or target not in game.living_ids():
             continue
         p.used_oneshot["slayer"] = True
-        _emit(on_public, game.append_public(pid, f"uses the Slayer ability on {game.player(target).name}.", "slayer"))
+        _emit(on_public, game.append_public(pid, f"uses the Slayer ability on {game.call_name(target)}.", "slayer"))
         works = (p.character == "slayer" and not game.is_impaired(p)
                  and game.player(target).team == TEAM_DEMON)
         if works:
             game.record_death(target, cause="slayer")
-            _emit(on_public, game.append_system(f"{game.player(target).name} dies. They were the Demon!", "slayer"))
+            _emit(on_public, game.append_system(f"{game.call_name(target)} dies. They were the Demon!", "slayer"))
             game.check_win()
         else:
             _emit(on_public, game.append_system("Nothing happens.", "slayer"))
@@ -1888,7 +1905,7 @@ def _resolve_virgin(game: BotcGame, nominator: int, nominee: int, *, on_public=N
         game.record_execution(nominator)
         game.record_death(nominator, cause="execution")
         _emit(on_public, game.append_system(
-            f"{nom.name} nominated the Virgin and is executed immediately!", "execution"))
+            f"{game.call_name(nom.player_id)} nominated the Virgin and is executed immediately!", "execution"))
         game.check_win()
         return True
     return False
@@ -1911,7 +1928,7 @@ async def run_nominations(game: BotcGame, agent: DayAgent, *, on_public=None, on
         game.state.nominators_used.add(nominator)
         game.state.nominees_used.add(nominee)
         _emit(on_public, game.append_public(
-            nominator, f"nominates {game.player(nominee).name}.", "nomination"))
+            nominator, f"nominates {game.call_name(nominee)}.", "nomination"))
 
         game.state.current_phase = PHASE_VOTE
         if _resolve_virgin(game, nominator, nominee, on_public=on_public):
@@ -1919,7 +1936,7 @@ async def run_nominations(game: BotcGame, agent: DayAgent, *, on_public=None, on
         raw = await _collect_votes(game, agent, nominee, on_public=on_public)
         rec = tally_nomination(game, nominee, raw, on_public=on_public)
         _emit(on_public, game.append_system(
-            f'{game.player(nominee).name}: {rec["yes"]} vote(s) (needs {rec["threshold"]}).', "vote"))
+            f'{game.call_name(nominee)}: {rec["yes"]} vote(s) (needs {rec["threshold"]}).', "vote"))
         game.state.current_phase = PHASE_NOMINATIONS
     return None
 
@@ -1944,7 +1961,7 @@ def resolve_execution(game: BotcGame, *, on_public=None, on_system=None) -> Opti
     p = game.player(seat)
     game.record_execution(seat)
     game.record_death(seat, cause="execution")  # may trigger a Scarlet Woman catch
-    _emit(on_public, game.append_system(f"{p.name} is executed.", "execution"))
+    _emit(on_public, game.append_system(f"{game.call_name(seat)} is executed.", "execution"))
     # Saint takes precedence and is event-driven; evaluate the rest of the checklist after.
     if p.character == "saint" and not game.is_impaired(p):
         game.declare_winner(ALIGNMENT_EVIL, "saint_executed")

@@ -879,21 +879,22 @@ async def st_op(req: Request) -> JSONResponse:
                 # any talks or discussion.  Auto-launched like the day→night consolidation below.
                 dawn_seats = sorted(s for s in STATE["dawn_pending"] if not game.player(s).alive)
                 STATE["dawn_pending"] = set()
-                game.feed("Dawn: " + (" and ".join(game.player(s).name for s in dawn_seats) + " died in the night."
+                game.feed("Dawn: " + (" and ".join(game.call_name(s) for s in dawn_seats) + " died in the night."
                                       if dawn_seats else "nobody died in the night."))
                 if dawn_seats and not STATE.get("ai_busy") and STATE.get("game") is not None:
                     STATE["ai_busy"] = True
                     STATE["ai_cancel"] = False
                     STATE["ai_task"] = asyncio.create_task(_run_dawn_words(game, dawn_seats))
             else:
-                executed = [d["name"] for d in stt.deaths_history
+                executed = [game.call_name(d["player_id"]) for d in stt.deaths_history
                             if d.get("cause") == "execution" and d.get("day_number") == stt.day_number]
                 game.feed(f"End of Day {stt.day_number}: "
                           + (" and ".join(executed) + " was executed." if executed else "nobody was executed."))
                 game.st_set_phase(botc.PHASE_NIGHT, night=stt.night_number + 1)
         elif op == "record_nomination":
             game.st_record_nomination(int(body["nominator"]), int(body["nominee"]),
-                                      list(body.get("voters") or []), bool(body.get("on_block")))
+                                      list(body.get("voters") or []), bool(body.get("on_block")),
+                                      clear_block=bool(body.get("clear_block")))
         elif op == "declare_winner":
             game.declare_winner(body["team"], body.get("reason", "storyteller"))
         else:
@@ -2112,6 +2113,8 @@ _INDEX_HTML = r"""<!doctype html>
   #nombar .nb.run{ background:#233a23; border-color:#3f6b3f; color:#d8f0d8; } #nombar .nb.run:hover{ background:#2d4a2d; }
   #nombar .nb.mark{ background:#5a1810; border-color:var(--blood-lt); color:#ffdcc0; } #nombar .nb.mark:hover{ background:#6e1e14; }
   #nombar .nb[disabled]{ opacity:.45; cursor:default; border-color:var(--edge); }
+  #nombar .nb.due{ border-color:var(--gold); box-shadow:0 0 0 1px var(--gold), 0 0 12px rgba(215,178,105,.5); }
+  #nombar .nb.armed{ background:#7a2a12; border-color:var(--gold); color:#fff2dc; }
   /* The same buttons in an overlay panel (the reminder-text prompt). The rules above are scoped to
      #nombar, so without these the panel's Place/Cancel fall back to unstyled browser grey — the one
      off-theme spot on the board. Place reads as a green confirm, matching Run/AI-votes. */
@@ -3418,30 +3421,61 @@ function toggleVote(seat){
 // skull can be held back until the flip lands, WITHOUT holding back the skull of a seat that was
 // already on the block from an earlier nomination — that one has to stay put through the flip
 // rather than blink out and back.
-function endNomination(newBlock, oldBlock){
+// Does this vote put the nominee on the block? `need` is the hands it takes: a living majority,
+// or one more than whoever is already up. Matching that player's count is a tie, which empties
+// the block (nobody dies).
+function voteVerdict(n, nominee, bSeat, bVotes){
+  const maj=majorityNeeded(), other=(bSeat!=null && bSeat!==nominee);
+  const need=other?Math.max(maj, bVotes+1):maj;
+  return {need, qualifies:n>=need, tie:other && n>=maj && n===bVotes};
+}
+// What a seat is called in everything the players read: the model's short alias, plus the seat
+// number when two seats share a model. Mirrors BotcGame.call_name on the server.
+function callName(s){
+  const a=aliasOf(seats[s]&&seats[s].name);
+  const dup=Object.values(seats).filter(x=>aliasOf(x&&x.name)===a).length>1;
+  return dup ? `${a} ${s+1}` : a;
+}
+// `info` is the block as it stood BEFORE this nomination: {prevBlock, prevVotes, tie}.
+function endNomination(newBlock, oldBlock, info){
+  info=info||{prevBlock:blockSeat, prevVotes:blockVotes, tie:false};
   const faced=nomination.faced, votes=new Set(nomination.votes),
         marks=Object.assign({}, nomination.marks||{});   // captured before nomination is dropped
   // RECORD IT IN THE GAME. Nominations used to live only in this page, so every seat's context
   // said "no nominations today, nobody on the block" even mid-vote. Mark = on the block.
   op({op:'record_nomination', nominator:nomination.nominator, nominee:nomination.nominee,
-      voters:[...votes], on_block:newBlock!=null});
+      voters:[...votes], on_block:newBlock!=null, clear_block:!!info.tie});
   // PUBLISH THE HANDS. Votes in BOTC are public — the whole table sees who went up — but in
   // ST mode nothing wrote the result into the game's public log, so the seats never learned
   // who voted for whom (they only knew what players SAID about it). One narrator line makes
   // the record part of every seat's log.
   if(faced || votes.size){
-    const aName=aliasOf(seats[nomination.nominator]&&seats[nomination.nominator].name),
-          dName=aliasOf(seats[nomination.nominee]&&seats[nomination.nominee].name);
-    const who=[...votes].sort((x,y)=>x-y).map(v=>aliasOf(seats[v]&&seats[v].name)).filter(Boolean);
+    const aName=callName(nomination.nominator), dName=callName(nomination.nominee);
+    const who=[...votes].sort((x,y)=>x-y).map(callName).filter(Boolean);
+    // Say what actually happened. Every Close used to print "No one goes on the block", so a
+    // Close on a vote that had the numbers read "4 of 3 needed. No one goes on the block" and the
+    // seats spent the next discussion arguing about the contradiction.
+    const pb=info.prevBlock, pv=info.prevVotes, v=voteVerdict(votes.size, nomination.nominee, pb, pv);
+    const pName=pb!=null?callName(pb):'';
+    const outcome = newBlock!=null ? `${dName} goes on the block.`
+      : info.tie ? `That ties ${pName}'s ${pv}, so nobody is on the block now.`
+      : v.qualifies ? `The Storyteller kept ${dName} off the block.`
+      : (pb!=null && pb!==nomination.nominee) ? `${pName} stays on the block.`
+      : `No one goes on the block.`;
     const line=`Votes on ${dName} (nominated by ${aName}): `
       +(who.length?`${who.join(', ')} raised ${who.length===1?'their hand':'hands'}`:'no hands went up')
-      +` — ${votes.size} of ${majorityNeeded()} needed. `
-      +(newBlock!=null?`${dName} goes on the block.`:`No one goes on the block.`);
+      +` — ${votes.size} of ${v.need} needed. `+outcome;
     try{ fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:line})}); }catch(e){}
   }
   nomination=null; renderNomination();
   discNomResume();   // nomination resolved (Mark or Close) — the discussion takes the floor back
   nomsAfterNomination();     // ...or the nomination pass waits for "Next nomination"
+  if(info.tie && info.prevBlock!=null){
+    // A tie empties the block. Take the old skull off once any flip-back has landed.
+    const was=info.prevBlock;
+    setTimeout(()=>{ if(blockSeat!==was) return; pendingAnim={}; pendingAnim[was]={type:'blockout', blockOut:true};
+      clearBlock(); layoutCircle(); }, faced?FLIP_MS+SETTLE_PAD_MS+60:0);
+  }
   if(faced){ flipFaces('unface', votes, marks, newBlock, oldBlock); return; }  // the vote's flip-back carries the skulls
   // No vote was run, so there's no flip-back — drive a bare flip on the marked token(s) directly, so
   // the skull still swaps IN on the new one and OUT on any it replaced (both flip when re-marking).
@@ -3453,13 +3487,26 @@ function endNomination(newBlock, oldBlock){
     clearTimeout(settleT); settleT=setTimeout(()=>layoutCircle(), FLIP_MS+SETTLE_PAD_MS);
   } else layoutCircle();
 }
-function closeNomination(){ if(!nomination) return; endNomination(); }
+let closeArmT=0;
+function closeNomination(){
+  if(!nomination) return;
+  const v=voteVerdict(nomination.votes.size, nomination.nominee, blockSeat, blockVotes);
+  // Closing a vote that has the numbers is almost always a slip for Mark (Day 3: the Imp got
+  // 4 of 3 and walked), so it takes a second click.
+  if(v.qualifies && !nomination.closeArmed){
+    nomination.closeArmed=true; renderNomination();
+    clearTimeout(closeArmT);
+    closeArmT=setTimeout(()=>{ if(nomination && nomination.closeArmed){ nomination.closeArmed=false; renderNomination(); } }, 4000);
+    return;
+  }
+  endNomination(undefined, undefined, {prevBlock:blockSeat, prevVotes:blockVotes, tie:v.tie});
+}
 function markOnBlock(){
   if(!nomination) return;
-  const seat=nomination.nominee, prev=blockSeat;               // remember who was on the block
+  const seat=nomination.nominee, prev=blockSeat, prevVotes=blockVotes;   // the block before this vote
   blockSeat=seat; blockVotes=nomination.votes.size;            // put nominee on the block, replacing any prior
   add('action', `&#9878; <b>${esc(aliasOf(seats[seat]&&seats[seat].name))}</b> on the block (${blockVotes} vote${blockVotes===1?'':'s'}).`);
-  endNomination(seat, prev);
+  endNomination(seat, prev, {prevBlock:prev, prevVotes, tie:false});
 }
 function clearBlock(){ blockSeat=null; blockVotes=0; }
 // Run is two beats: first every token turns over to its blank face, carrying a raised hand for
@@ -3559,6 +3606,11 @@ function renderNomination(){
   const thresh = (blockSeat==null)
     ? `/ ${majorityNeeded()} to die`
     : `/ ${blockVotes} tie &middot; ${blockVotes+1} die`;
+  // Once the hands are counted, light the button the rules call for: Mark when the vote has the
+  // numbers, Close when it ties whoever is up (a tie empties the block). Still the ST's ruling.
+  const counted=!nomination.running && (nomination.faced || nomination.votes.size>0);
+  const vv=voteVerdict(nomination.votes.size, nomination.nominee, blockSeat, blockVotes);
+  const due={mark:counted && vv.qualifies, close:counted && vv.tie};
   // Deliberately terse: this plaque sits over the middle of the board, so it carries only what
   // can't be read off the tokens themselves. The separate "AI votes" button and the how-to hint
   // are gone — Run collects the votes itself now.
@@ -3566,7 +3618,8 @@ function renderNomination(){
     `<div class="nomtitle"><b>${esc(aliasOf(na&&na.name))}</b> &rarr; <b>${esc(aliasOf(nb&&nb.name))}</b></div>`
     +`<div class="nomtally">${tally}<span class="thr">${thresh}</span></div>`
     +`<div class="nombtns"><button class="nb run" data-nom="run"${(nomination.running||nomination.faced||nomination.prelude)?' disabled':''}>${nomination.prelude?'Speaking…':'Run &#9654;'}</button>`
-    +`<button class="nb mark" data-nom="mark">Mark</button><button class="nb" data-nom="close">Close</button></div>`;
+    +`<button class="nb mark${due.mark?' due':''}" data-nom="mark">Mark</button>`
+    +`<button class="nb${due.close?' due':''}${nomination.closeArmed?' armed':''}" data-nom="close">${nomination.closeArmed?'Close anyway?':'Close'}</button></div>`;
   nombarEl.classList.add('on');
   nombarEl.classList.toggle('running', !!nomination.runPhase);
 }
