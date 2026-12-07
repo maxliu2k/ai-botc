@@ -1109,15 +1109,16 @@ def test_feed_is_private_and_append_only() -> None:
     assert BotcGame.from_snapshot(game.to_snapshot()).seat_log(1) == log
 
 
-def test_votes_are_simultaneous() -> None:
+def test_votes_go_round_the_table_one_at_a_time() -> None:
     from app import botc
 
     game = BotcGame(SEATS_10)
-    in_flight, peak = [0], [0]
+    in_flight, peak, seen = [0], [0], []
 
     class Voter(botc.DayAgent):
         async def act(self, g, seat, request):
-            assert request["yes_so_far"] == 0, "nobody sees another hand before voting"
+            seen.append((seat, list(request["votes_so_far"]), list(request["still_to_vote"])))
+            assert request["voted_before"] == game.voting_order(3)[:len(seen) - 1]
             in_flight[0] += 1; peak[0] = max(peak[0], in_flight[0])
             await asyncio.sleep(0.01)
             in_flight[0] -= 1
@@ -1126,8 +1127,40 @@ def test_votes_are_simultaneous() -> None:
     votes = asyncio.run(botc._collect_votes(game, Voter(), 3))
     order = game.voting_order(3)
     assert set(votes) == set(order) and order[0] == 4 and order[-1] == 3
-    assert peak[0] == len(order), "every seat decides at the same time"
+    assert peak[0] == 1, "one seat decides at a time"
+    assert [s for s, _, _ in seen] == order, "clockwise from the nominee's left, ending on the nominee"
+    for i, (seat, up, later) in enumerate(seen):
+        assert up == [s for s in order[:i] if s % 2 == 0], "each seat sees the hands already up"
+        assert later == order[i + 1:]
     assert sum(votes.values()) == sum(1 for s in order if s % 2 == 0)
+
+
+def test_vote_prompt_shows_the_running_count():
+    from app import botc_agents
+    game = BotcGame(["Sol", "Terra", "Sonnet", "Opus", "Flash"])
+    for p in game.state.players:
+        p.model_alias = p.name
+    captured = {}
+
+    async def fake_json(alias, system, user, **kw):
+        captured["user"] = user
+        return {"vote": True, "statement": "ok"}
+
+    from app import avalon
+    real = avalon.call_model_json
+    avalon.call_model_json = fake_json
+    try:
+        asyncio.run(botc_agents.LLMDayAgent().act(game, 4, {"kind": "vote", "nominee": 2,
+                                                             "votes_so_far": [3], "voted_before": [3],
+                                                             "still_to_vote": [0, 1, 2]}))
+        asyncio.run(botc_agents.LLMDayAgent().act(game, 1, {"kind": "vote", "nominee": 0,
+                                                             "votes_so_far": [3], "voted_before": [2, 3, 4],
+                                                             "still_to_vote": [0]}))
+    finally:
+        avalon.call_model_json = real
+    u = captured["user"]
+    assert "Up so far (1): Opus." in u and "Still to vote after you: Sol." in u
+    assert "Kept their hands down: Sonnet, Flash." in u and "votes at once" not in u
 
 
 

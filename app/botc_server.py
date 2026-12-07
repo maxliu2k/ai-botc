@@ -1060,14 +1060,34 @@ async def st_ai_nominations_choose(req: Request) -> JSONResponse:
                          "errors": {str(s): e for s, _, e in results if e}})
 
 
+class _VoteSeats(botc.DayAgent):
+    """The real day agent for a vote: each seat gets its time limit and one retry. A seat that
+    still can't answer stops the vote with a clear error (the ST can run it again); its hand is
+    never filled in for it."""
+
+    async def act(self, game: "botc.BotcGame", player_id: int, request: Dict[str, Any]) -> Dict[str, Any]:
+        alias = game.player(player_id).model_alias
+        tok = _tag_calls(player_id, "votes")
+        try:
+            for attempt in (1, 2):
+                try:
+                    return await asyncio.wait_for(_AI_DAY.act(game, player_id, request), _turn_timeout(alias))
+                except Exception as exc:
+                    LOGGER.warning("vote failed seat=%s attempt=%s: %s", player_id, attempt, exc)
+                    if attempt == 2:
+                        raise RuntimeError(f"{game.call_name(player_id)} (seat {player_id + 1}) could not vote: "
+                                           f"{type(exc).__name__}: {exc}") from exc
+        finally:
+            avalon.CALL_TAG.reset(tok)
+
+
 @app.post("/st/ai/vote")
 async def st_ai_vote(req: Request) -> JSONResponse:
     """Collect every eligible seat's vote on the seat currently nominated.
 
-    Reuses the engine's ``_collect_votes``: every seat decides at once, blind to the
-    others; the page then reveals the hands clockwise from the nominee's left.  This
-    does NOT tally or put anyone on the block — the ST reviews the raised hands
-    and rules with the UI's Run/Mark, exactly as with hand-set votes."""
+    Seats vote one at a time, clockwise from the nominee's left, each seeing the hands already up
+    (the engine's ``_collect_votes``). The thinking light moves round the table as they decide;
+    the page then reveals the hands with the needle and offers the one outcome the count allows."""
     game = STATE.get("game")
     if game is None:
         return JSONResponse({"error": "no editable game — call /st/new first"}, status_code=400)
@@ -1077,14 +1097,13 @@ async def st_ai_vote(req: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     try:
-        # Waiting on a vote IS thinking: light the seat currently being polled so the board
-        # shows who's on the clock instead of sitting apparently idle through the whole count.
         raw = await botc._collect_votes(
-            game, _AI_DAY, nominee,
+            game, _VoteSeats(), nominee,
             on_turn=lambda seat, active: emit_transient("thinking", seat=seat, active=active, what="vote"))
     except Exception as exc:
         LOGGER.exception("AI vote failed (nominee=%s)", nominee)
-        return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
+        emit("ai_error", where="vote", seat=nominee, message=str(exc))
+        return JSONResponse({"error": str(exc)}, status_code=502)
     yes = sorted(s for s, v in raw.items() if v)
     return JSONResponse({"ok": True, "nominee": nominee, "yes": yes,
                          "order": game.voting_order(nominee)})
@@ -2113,8 +2132,6 @@ _INDEX_HTML = r"""<!doctype html>
   #nombar .nb.run{ background:#233a23; border-color:#3f6b3f; color:#d8f0d8; } #nombar .nb.run:hover{ background:#2d4a2d; }
   #nombar .nb.mark{ background:#5a1810; border-color:var(--blood-lt); color:#ffdcc0; } #nombar .nb.mark:hover{ background:#6e1e14; }
   #nombar .nb[disabled]{ opacity:.45; cursor:default; border-color:var(--edge); }
-  #nombar .nb.due{ border-color:var(--gold); box-shadow:0 0 0 1px var(--gold), 0 0 12px rgba(215,178,105,.5); }
-  #nombar .nb.armed{ background:#7a2a12; border-color:var(--gold); color:#fff2dc; }
   /* The same buttons in an overlay panel (the reminder-text prompt). The rules above are scoped to
      #nombar, so without these the panel's Place/Cancel fall back to unstyled browser grey — the one
      off-theme spot on the board. Place reads as a green confirm, matching Run/AI-votes. */
@@ -3407,13 +3424,6 @@ function cancelNomHold(){
   statusEl.textContent='nomination cancelled — hold to confirm next time';
 }
 function cancelPending(){ cancelNomHold(); if(nomPending!==null){ nomPending=null; renderNomination(); layoutCircle(); } }
-function toggleVote(seat){
-  // Run commits the hands: once the tokens are faced, the raised hands are showing to the table and
-  // a silent change behind them would make the faces lie. Close and re-nominate to redo it.
-  if(!nomination || nomination.running || nomination.faced) return;
-  nomination.votes.has(seat) ? nomination.votes.delete(seat) : nomination.votes.add(seat);
-  renderNomination(); layoutCircle();
-}
 // Mark and Close both end the nomination — so both flip the tokens back to their characters.
 // The votes have to be captured before nomination is dropped, since the flip back still needs to
 // know which face each token is leaving.
@@ -3487,26 +3497,29 @@ function endNomination(newBlock, oldBlock, info){
     clearTimeout(settleT); settleT=setTimeout(()=>layoutCircle(), FLIP_MS+SETTLE_PAD_MS);
   } else layoutCircle();
 }
-let closeArmT=0;
-function closeNomination(){
-  if(!nomination) return;
+// The hands have been counted once the needle has gone all the way round.
+function nominationCounted(){ return !!(nomination && nomination.faced && !nomination.running && !nomination.runPhase); }
+// The count decides; the Storyteller only confirms it. There used to be separate Mark and Close
+// buttons, and a Close on a vote with the numbers let the Imp walk (Day 3: 4 of 3). Now the bar
+// offers the one outcome the rules allow: Mark and Close (enough hands), Remove Mark and Close
+// (a tie with whoever is up empties the block), or Close.
+function resolveNomination(){
+  if(!nominationCounted()) return;
   const v=voteVerdict(nomination.votes.size, nomination.nominee, blockSeat, blockVotes);
-  // Closing a vote that has the numbers is almost always a slip for Mark (Day 3: the Imp got
-  // 4 of 3 and walked), so it takes a second click.
-  if(v.qualifies && !nomination.closeArmed){
-    nomination.closeArmed=true; renderNomination();
-    clearTimeout(closeArmT);
-    closeArmT=setTimeout(()=>{ if(nomination && nomination.closeArmed){ nomination.closeArmed=false; renderNomination(); } }, 4000);
-    return;
+  if(v.qualifies){
+    const seat=nomination.nominee, prev=blockSeat, prevVotes=blockVotes;   // the block before this vote
+    blockSeat=seat; blockVotes=nomination.votes.size;            // put nominee on the block, replacing any prior
+    add('action', `&#9878; <b>${esc(aliasOf(seats[seat]&&seats[seat].name))}</b> on the block (${blockVotes} vote${blockVotes===1?'':'s'}).`);
+    endNomination(seat, prev, {prevBlock:prev, prevVotes, tie:false});
+  } else {
+    endNomination(undefined, undefined, {prevBlock:blockSeat, prevVotes:blockVotes, tie:v.tie});
   }
-  endNomination(undefined, undefined, {prevBlock:blockSeat, prevVotes:blockVotes, tie:v.tie});
 }
-function markOnBlock(){
-  if(!nomination) return;
-  const seat=nomination.nominee, prev=blockSeat, prevVotes=blockVotes;   // the block before this vote
-  blockSeat=seat; blockVotes=nomination.votes.size;            // put nominee on the block, replacing any prior
-  add('action', `&#9878; <b>${esc(aliasOf(seats[seat]&&seats[seat].name))}</b> on the block (${blockVotes} vote${blockVotes===1?'':'s'}).`);
-  endNomination(seat, prev, {prevBlock:prev, prevVotes, tie:false});
+// Before the vote: drop a nomination made by mistake. Nothing is recorded and nobody is used up.
+function cancelNomination(){
+  if(!nomination || nomination.prelude || nomination.runPhase || nomination.faced) return;
+  nomination=null; renderNomination(); layoutCircle();
+  discNomResume(); nomsAfterNomination();
 }
 function clearBlock(){ blockSeat=null; blockVotes=0; }
 // Run is two beats: first every token turns over to its blank face, carrying a raised hand for
@@ -3526,14 +3539,13 @@ async function nomSpeech(seat, ctx, label){
 }
 async function runVote(){
   if(!nomination || nomination.running || nomination.faced || nomination.prelude) return;
-  // Run is the whole rite: the nominator makes their case, the nominee answers it, THEN the
-  // seats vote and the needle counts the hands. Hands set by the ST beforehand mean a manual
-  // count — all three AI stages are skipped and it goes straight to the sweep.
-  if(!nomination.votes.size){
-    const nom=nomination, accuser=nom.nominator, accused=nom.nominee;
-    const aName=aliasOf(seats[accuser]&&seats[accuser].name), dName=aliasOf(seats[accused]&&seats[accused].name);
-    const self=accuser===accused;
-    nom.prelude=true; renderNomination();
+  // Run is the whole rite: the nominator makes their case, the nominee answers it, the seats vote
+  // one at a time round the table, and the needle counts the hands. There is no manual count:
+  // every hand is the seat's own. If the vote fails, Run asks again without repeating the speeches.
+  const nom=nomination, accuser=nom.nominator, accused=nom.nominee;
+  const aName=callName(accuser), dName=callName(accused), self=accuser===accused;
+  nom.prelude=true; nom.voteFailed=false; renderNomination();
+  if(!nom.spoken){
     await nomSpeech(accuser, self
       ? `You have just nominated yourself for execution. Tell the town why.`
       : `You have just nominated ${dName} for execution. Make your accusation to the town: why them, why today.`,
@@ -3545,13 +3557,15 @@ async function runVote(){
         dName+' answers…');
       if(nomination!==nom || nomination.faced || nomination.running){ nom.prelude=false; return; }
     }
-    await aiVotes();      // counted while the defence is being heard
-    nomsPrefetch();       // whoever else picked this nominee chooses again, before it's their turn
-    await ttsSettle(0);   // the hands are shown only once the defence has been said
-    nom.prelude=false;
-    if(!nomination || nomination.faced || nomination.running) return;   // closed/changed mid-call
-    renderNomination();
+    nom.spoken=true; renderNomination();
   }
+  const ok=await aiVotes();      // runs while the defence is being heard
+  if(ok) nomsPrefetch();         // whoever else picked this nominee chooses again, before it's their turn
+  await ttsSettle(0);            // the hands are shown only once the defence has been said
+  nom.prelude=false;
+  if(nomination!==nom || nomination.faced || nomination.running) return;   // changed mid-call
+  if(!ok){ nom.voteFailed=true; renderNomination(); return; }   // the error is on the status line
+  renderNomination();
   // runPhase spans the WHOLE run — click, flip, sweep — where `faced` alone can't: faced is equally
   // true during the opening flip and after the needle has stopped, so it can't tell a run in
   // progress from a finished one. Only this flag knows when to give the board back.
@@ -3606,45 +3620,49 @@ function renderNomination(){
   const thresh = (blockSeat==null)
     ? `/ ${majorityNeeded()} to die`
     : `/ ${blockVotes} tie &middot; ${blockVotes+1} die`;
-  // Once the hands are counted, light the button the rules call for: Mark when the vote has the
-  // numbers, Close when it ties whoever is up (a tie empties the block). Still the ST's ruling.
-  const counted=!nomination.running && (nomination.faced || nomination.votes.size>0);
-  const vv=voteVerdict(nomination.votes.size, nomination.nominee, blockSeat, blockVotes);
-  const due={mark:counted && vv.qualifies, close:counted && vv.tie};
+  // One button at a time. Before the vote: Run (or Cancel a mistaken nomination). While it runs:
+  // what is happening. Once counted: the single outcome the count allows.
+  let btns;
+  if(nominationCounted()){
+    const vv=voteVerdict(nomination.votes.size, nomination.nominee, blockSeat, blockVotes);
+    const label=vv.qualifies ? 'Mark and Close' : vv.tie ? 'Remove Mark and Close' : 'Close';
+    btns=`<button class="nb${vv.qualifies?' mark':''}" data-nom="resolve">${label}</button>`;
+  } else if(nomination.prelude || nomination.runPhase){
+    btns=`<button class="nb run" disabled>${nomination.runPhase?'Counting…':nomination.spoken?'Voting…':'Speaking…'}</button>`;
+  } else {
+    btns=`<button class="nb run" data-nom="run">${nomination.voteFailed?'Retry vote &#9654;':'Run &#9654;'}</button>`
+        +`<button class="nb" data-nom="cancel">Cancel</button>`;
+  }
   // Deliberately terse: this plaque sits over the middle of the board, so it carries only what
-  // can't be read off the tokens themselves. The separate "AI votes" button and the how-to hint
-  // are gone — Run collects the votes itself now.
+  // can't be read off the tokens themselves.
   nombarEl.innerHTML =
-    `<div class="nomtitle"><b>${esc(aliasOf(na&&na.name))}</b> &rarr; <b>${esc(aliasOf(nb&&nb.name))}</b></div>`
+    `<div class="nomtitle"><b>${esc(callName(nomination.nominator))}</b> &rarr; <b>${esc(callName(nomination.nominee))}</b></div>`
     +`<div class="nomtally">${tally}<span class="thr">${thresh}</span></div>`
-    +`<div class="nombtns"><button class="nb run" data-nom="run"${(nomination.running||nomination.faced||nomination.prelude)?' disabled':''}>${nomination.prelude?'Speaking…':'Run &#9654;'}</button>`
-    +`<button class="nb mark${due.mark?' due':''}" data-nom="mark">Mark</button>`
-    +`<button class="nb${due.close?' due':''}${nomination.closeArmed?' armed':''}" data-nom="close">${nomination.closeArmed?'Close anyway?':'Close'}</button></div>`;
+    +`<div class="nombtns">${btns}</div>`;
   nombarEl.classList.add('on');
   nombarEl.classList.toggle('running', !!nomination.runPhase);
 }
-// Ask every eligible seat how it votes on the nominee, then raise those hands for the ST to review
-// and Run. It sets the hands rather than committing: Mark is still the ST's ruling.
+// Ask the seats how they vote on the nominee, one at a time clockwise (the server runs the round;
+// the thinking light moves seat to seat). Returns true once the hands are in.
 async function aiVotes(){
-  if(!nomination || nomination.running || nomination.faced) return;
+  if(!nomination || nomination.running || nomination.faced) return false;
   const nominee=nomination.nominee;
-  const btn=nombarEl.querySelector('[data-nom="run"]');   // Run is the button that's working now
-  if(btn){ btn.classList.add('busy'); btn.textContent='counting…'; btn.disabled=true; }
-  statusEl.textContent='Collecting AI votes on '+aliasOf(seats[nominee]&&seats[nominee].name)+'…';
+  statusEl.textContent='Voting on '+callName(nominee)+', round the table…';
   try{
     const r=await fetch('/st/ai/vote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nominee})});
     const d=await r.json();
-    if(!r.ok){ statusEl.textContent='AI vote: '+(d.error||r.status); }
-    else if(nomination && nomination.nominee===nominee && !nomination.faced){
+    if(!r.ok){ statusEl.textContent='Vote stopped: '+(d.error||r.status)+' Retry vote to ask again.'; return false; }
+    if(nomination && nomination.nominee===nominee && !nomination.faced){
       nomination.votes=new Set(d.yes||[]);
-      // Run drives this now, so don't tell the ST to press Run — it's already counting.
       statusEl.textContent=(d.yes||[]).length+' hand'+((d.yes||[]).length===1?'':'s')+' up — counting…';
+      return true;
     }
-  }catch(e){ statusEl.textContent='AI vote error: '+e; }
+    return false;
+  }catch(e){ statusEl.textContent='Vote error: '+e; return false; }
   finally{ if(nomination) { renderNomination(); layoutCircle(); } }
 }
 nombarEl.addEventListener('click',e=>{ const b=e.target.closest('[data-nom]'); if(!b) return;
-  const a=b.dataset.nom; if(a==='run') runVote(); else if(a==='mark') markOnBlock(); else if(a==='close') closeNomination(); else if(a==='aivote') aiVotes(); });
+  const a=b.dataset.nom; if(a==='run') runVote(); else if(a==='resolve') resolveNomination(); else if(a==='cancel') cancelNomination(); });
 
 // Board-corner readouts: 3 demon-bluff token slots (bottom-left) and the day/alive box (bottom-right).
 function renderCorners(){
@@ -4865,7 +4883,7 @@ circleEl.addEventListener('click',e=>{
   if(revealMode){ revealed.has(s)?revealed.delete(s):revealed.add(s); layoutCircle(); return; }
   // Dealt grimoire: the token is split — top half kills/revives, bottom half flips alignment.
   const tokEl=e.target.closest('.token'); if(!tokEl || !dealt) return;
-  if(nomination && !tokEl.classList.contains('empty')){ toggleVote(s); return; }   // during a nomination, clicks raise/lower a vote
+  if(nomination) return;   // during a nomination the hands are the seats' own: a click neither votes nor kills
   const r=tokEl.getBoundingClientRect();
   if(e.clientY < r.top + r.height/2) op({op:'toggle_alive',seat:s});                                  // top: dead ↔ alive
   else pickToken('Add reminder to '+aliasOf(seats[s]&&seats[s].name),                     // bottom: reminders

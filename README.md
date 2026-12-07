@@ -90,7 +90,12 @@ You play the Storyteller, so nothing happens until you do it. A typical game:
      **−** and **+** to set how many rounds. Fewer rounds are needed as the game
      goes on, and the last day usually needs none.
    - **Nominations**: one pass around the table. A player can nominate or pass.
-     When someone is nominated, click tokens to raise or lower their votes.
+     For each nomination, click **Run**: the accuser speaks, the nominee
+     defends, then the players vote one at a time, clockwise, each seeing the
+     hands already up. The votes are the players' own; you can't set them.
+     When the count is done, one button appears: **Mark and Close** (enough
+     votes), **Remove Mark and Close** (a tie with whoever is on the block,
+     which empties it) or **Close**.
 6. **Repeat** night and day until a side wins.
 7. **End the game: hold `G`.** Choose who won. Then click each player to turn
    their token face up and hear their post-game thoughts.

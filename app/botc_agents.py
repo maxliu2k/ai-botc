@@ -624,10 +624,18 @@ class LLMDayAgent(botc.DayAgent):
             stakes = (f"{nominee_name} needs {need} hands to go on the block"
                       + (f", replacing {block['name']} ({block['votes']}); exactly {block['votes']} ties "
                          f"and clears the block" if block else "") + ". ")
+            # Hands go up one at a time, clockwise, so a seat sees the count it is joining.
+            up = [game.call_name(s) for s in request.get("votes_so_far") or []]
+            later = [game.call_name(s) for s in request.get("still_to_vote") or []]
+            down = [game.call_name(s) for s in request.get("voted_before") or []
+                    if s not in (request.get("votes_so_far") or [])]
+            count = (f"Hands go up one at a time, clockwise from {nominee_name}'s left, and it's your turn. "
+                     + (f"Up so far ({len(up)}): {', '.join(up)}. " if up else "No hands are up yet. ")
+                     + (f"Kept their hands down: {', '.join(down)}. " if down else "")
+                     + (f"Still to vote after you: {', '.join(later)}. " if later else "You are the last to vote. "))
             user = (
                 f"A vote is underway to execute seat "
-                f"{_seat_out(nominee) if isinstance(nominee, int) else '?'} ({nominee_name}). Everyone "
-                f"votes at once: you can't see anyone else's hand before you commit. {stakes}"
+                f"{_seat_out(nominee) if isinstance(nominee, int) else '?'} ({nominee_name}). {count}{stakes}"
                 f"Raise your hand only if you would be content to see {nominee_name} die today; a "
                 f"failed vote is normal. Set \"vote\" true to raise your hand, false to abstain, with "
                 f"a brief \"statement\"."
