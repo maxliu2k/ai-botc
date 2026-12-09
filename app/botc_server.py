@@ -2238,6 +2238,10 @@ _INDEX_HTML = r"""<!doctype html>
      title says which. Same treatment the character pickers use for a role you can't choose. */
   .rmtok.off{ opacity:.32; cursor:not-allowed; filter:grayscale(.85); }
   .counts{ margin:10px 0; color:var(--ink-dim); } .counts b.bad{ color:var(--dem); } .counts b.ok{ color:var(--out); }
+  .presets{ display:flex; flex-wrap:wrap; gap:6px; flex:1; align-items:center; }
+  .preset{ border:1px solid #6a2a30; background:#2a0c10; color:#ffe9d6; border-radius:14px; padding:3px 10px; cursor:pointer; font:13px var(--serif); white-space:nowrap; }
+  .preset:hover{ border-color:var(--gold); } .preset.on{ border-color:var(--gold); background:#4a1a14; color:var(--gold); }
+  .preset .pdel{ margin-left:6px; opacity:.6; } .preset .pdel:hover{ opacity:1; color:#ff8a7a; }
   .srow{ display:flex; align-items:center; gap:8px; margin-bottom:6px; } .srow label{ width:60px; color:var(--gold); font:600 13px var(--serif); }
   select{ background:#1a0609; color:var(--ink); border:1px solid var(--edge); border-radius:6px; padding:5px 7px; font:13px var(--sans); }
   .btn{ background:linear-gradient(#a5372a,#7c2b1e); border:1px solid var(--blood-lt); color:#ffe9d6; border-radius:7px; padding:6px 13px; cursor:pointer; font:13px var(--serif); } .btn.ghost{ background:#2a0c10; }
@@ -2704,9 +2708,23 @@ bluffbarEl.addEventListener('click',e=>{ const b=e.target.closest('[data-bluff]'
     cid=>{ const arr=bluffs.slice(); arr[i]=cid; op({op:'set_bluffs',bluffs:arr.filter(Boolean)}); },
     r=> r.team==='minion' || r.team==='demon' || inPlay.has(r.id) || taken.has(r.id)); });
 const MODELS=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta','GPT-6.2 Sol','GPT-6.1 Terra','Claude Sonnet 5.5','Claude Opus 5.5','Claude Fable 5.2','Gemini 3.8 Flash','Gemini 3.1 Pro (Preview)','DeepSeek V4 Pro 0813','Kimi K3.1 Pro','Muse Spark 1.3','GLM 5.3','Grok 4.7','GPT-6.2 Astra','Muse Wonder','Qwen4 Max'];
-// Default: 8-player mode with the strongest models (Artificial Analysis Intelligence
-// Index, Jul 2026). The ST can change seats/count with the seat manager (key 1).
+// Default: the 8 rainbow seats (the cheap rainbow model). The ST can change seats/count, or
+// pick a preset lineup, in the seat manager (key 1).
 let seatSetup=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta'];
+// Lineups one click away in the seat manager. Built-ins are fixed; the ST's own are saved in
+// localStorage ('botc.presets') as [{name, seats:[...]}], so they survive reloads and restarts.
+const BUILTIN_PRESETS=[
+  {name:'Rainbow 8', seats:['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta']},
+  {name:'Frontier 8', seats:['GPT-6.2 Sol','GPT-6.1 Terra','Claude Sonnet 5.5','Claude Opus 5.5','Gemini 3.8 Flash','Gemini 3.1 Pro (Preview)','Kimi K3.1 Pro','Grok 4.7']},
+  {name:'Every model', seats:MODELS.slice(8)},
+];
+function loadPresets(){
+  try{ const a=JSON.parse(localStorage.getItem('botc.presets')||'[]');
+       return Array.isArray(a) ? a.filter(p=>p && typeof p.name==='string' && Array.isArray(p.seats)
+                                        && p.seats.length>=5 && p.seats.length<=15 && p.seats.every(s=>MODELS.includes(s))) : []; }
+  catch(e){ return []; }
+}
+function savePresets(a){ try{ localStorage.setItem('botc.presets', JSON.stringify(a)); }catch(e){} }
 const DIST={5:[3,0,1,1],6:[3,1,1,1],7:[5,0,1,1],8:[5,1,1,1],9:[5,2,1,1],10:[7,0,2,1],11:[7,1,2,1],12:[7,2,2,1],13:[9,0,3,1],14:[9,1,3,1],15:[9,2,3,1]};
 const TEAMS=['townsfolk','outsider','minion','demon'];
 const TCOL={townsfolk:'#6ba0e0',outsider:'#3fd6bf',minion:'#e2761d',demon:'#e8604f'};
@@ -4434,16 +4452,44 @@ async function dayFlowAction(a){
 dayflowEl.addEventListener('click',e=>{ const b=e.target.closest('[data-df]'); if(b) dayFlowAction(b.dataset.df); });
 
 function seatManager(){
+  let naming=false;   // the "Save as preset" name box is open
   function draw(){
-    const n=seatSetup.length;
+    const n=seatSetup.length, mine=loadPresets();
+    const same=p=>p.seats.length===n && p.seats.every((s,i)=>s===seatSetup[i]);
+    const chip=(p,i,own)=>`<span class="preset${same(p)?' on':''}" data-pre="${own?'u':'b'}${i}" title="${esc(p.seats.map(aliasOf).join(', '))}">`
+      +`${esc(p.name)} <span class="muted">${p.seats.length}</span>`
+      +(own?`<span class="pdel" data-pdel="${i}" title="Delete this preset">&times;</span>`:'')+`</span>`;
     overlay.innerHTML=`<div class="panel"><h3>Seats &amp; models</h3>`
+      +`<div class="srow" style="flex-wrap:wrap;align-items:flex-start"><label>Presets</label><div class="presets">`
+      +BUILTIN_PRESETS.map((p,i)=>chip(p,i,false)).join('')+mine.map((p,i)=>chip(p,i,true)).join('')
+      +(naming
+        ? `<span class="presetsave"><input id="preName" maxlength="40" placeholder="Preset name" style="width:140px"> <button class="btn" id="preOk">Save</button> <button class="btn ghost" id="preNo">Cancel</button></span>`
+        : `<button class="btn ghost" id="preSave" title="Save the seats below as a preset">+ Save current</button>`)
+      +`</div></div>`
       +`<div class="srow"><label>Count</label><div class="stepper"><button id="dec" ${n<=5?'disabled':''}>&minus;</button><b style="color:var(--gold);font-size:16px">${n}</b><button id="inc" ${n>=15?'disabled':''}>+</button></div><span class="muted" style="margin-left:12px">Trouble Brewing: ${DIST[n].join(' / ')} (TF/OUT/MIN/DEM)</span></div><hr style="border-color:#4a141c">`
       +seatSetup.map((m,i)=>`<div class="srow"><label>Seat ${i+1}</label><select data-i="${i}">`+MODELS.map(x=>`<option ${x===m?'selected':''}>${esc(x)}</option>`).join('')+`</select></div>`).join('')
       +`<div style="margin-top:14px"><button class="btn" id="done">Done</button></div></div>`;
     overlay.classList.add('on');
     $('#dec').onclick=()=>{ if(seatSetup.length>5){ seatSetup.pop(); draw(); } };
     $('#inc').onclick=()=>{ if(seatSetup.length<15){ seatSetup.push(MODELS[seatSetup.length%MODELS.length]); draw(); } };
-    overlay.querySelectorAll('select').forEach(sel=>sel.onchange=()=>{ seatSetup[+sel.dataset.i]=sel.value; });
+    overlay.querySelectorAll('select').forEach(sel=>sel.onchange=()=>{ seatSetup[+sel.dataset.i]=sel.value; draw(); });
+    overlay.querySelectorAll('[data-pre]').forEach(el=>el.onclick=e=>{
+      if(e.target.closest('[data-pdel]')) return;
+      const k=el.dataset.pre, p=(k[0]==='b'?BUILTIN_PRESETS:mine)[+k.slice(1)];
+      if(p){ seatSetup=p.seats.slice(); draw(); }
+    });
+    overlay.querySelectorAll('[data-pdel]').forEach(el=>el.onclick=()=>{
+      const a=loadPresets(); a.splice(+el.dataset.pdel,1); savePresets(a); draw(); });
+    const save=()=>{
+      const name=($('#preName').value||'').trim(); if(!name) return;
+      const a=loadPresets().filter(p=>p.name!==name);   // same name overwrites
+      a.push({name, seats:seatSetup.slice()}); savePresets(a); naming=false; draw();
+    };
+    if(naming){
+      const inp=$('#preName'); inp.focus();
+      inp.onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); save(); } else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); naming=false; draw(); } };
+      $('#preOk').onclick=save; $('#preNo').onclick=()=>{ naming=false; draw(); };
+    } else $('#preSave').onclick=()=>{ naming=true; draw(); };
     $('#done').onclick=()=>{ closeOverlay(); syncSetupSeats(); };
   }
   draw();
