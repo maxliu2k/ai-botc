@@ -74,8 +74,8 @@ You play the Storyteller, so nothing happens until you do it. A typical game:
    seats (5 to 15) and which model sits in each. The page starts with the eight
    cheap [rainbow seats](#the-rainbow-seats). Swap in the big models when you
    want stronger, pricier play. The **Presets** row at the top fills every seat
-   in one click: *Rainbow 8*, *Frontier 8* (Sol, Terra, Sonnet, Opus, Flash,
-   Pro, Kimi, Grok) or *Every model* (all fifteen). **+ Save current** stores
+   in one click: *Rainbow 8*, *Turing 8* (the Turing Games loadout: Sol, Terra,
+   Sonnet, Opus, Flash, Pro, Kimi, Grok) or *Every model* (all fifteen). **+ Save current** stores
    the lineup below as your own preset in this browser; click its × to delete it.
 2. **Deal: press `5`.** This opens the bag builder. Pick the characters for this
    game; the counts at the top say how many of each team the player count needs.

@@ -2715,7 +2715,7 @@ let seatSetup=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta']
 // localStorage ('botc.presets') as [{name, seats:[...]}], so they survive reloads and restarts.
 const BUILTIN_PRESETS=[
   {name:'Rainbow 8', seats:['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta']},
-  {name:'Frontier 8', seats:['GPT-6.2 Sol','GPT-6.1 Terra','Claude Sonnet 5.5','Claude Opus 5.5','Gemini 3.8 Flash','Gemini 3.1 Pro (Preview)','Kimi K3.1 Pro','Grok 4.7']},
+  {name:'Turing 8', seats:['GPT-6.2 Sol','GPT-6.1 Terra','Claude Sonnet 5.5','Claude Opus 5.5','Gemini 3.8 Flash','Gemini 3.1 Pro (Preview)','Kimi K3.1 Pro','Grok 4.7']},
   {name:'Every model', seats:MODELS.slice(8)},
 ];
 function loadPresets(){
