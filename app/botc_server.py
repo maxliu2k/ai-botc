@@ -2238,6 +2238,24 @@ _INDEX_HTML = r"""<!doctype html>
      title says which. Same treatment the character pickers use for a role you can't choose. */
   .rmtok.off{ opacity:.32; cursor:not-allowed; filter:grayscale(.85); }
   .counts{ margin:10px 0; color:var(--ink-dim); } .counts b.bad{ color:var(--dem); } .counts b.ok{ color:var(--out); }
+  /* Bag builder (key 5): round tokens like the official Grimoire. Out of the bag = dimmed; in = lit,
+     lifted, gold ring. */
+  .panel.bagpanel{ width:780px; }
+  .baghead{ display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:6px 16px; }
+  .baghead h3{ margin:0; }
+  .bagsum{ display:flex; gap:6px; flex-wrap:wrap; }
+  .tally{ border:1px solid var(--tc); color:var(--tc); border-radius:12px; padding:2px 9px; font:600 12px var(--sans); }
+  .tally.ok{ background:var(--tc); color:#1a0608; } .tally.over{ border-style:dashed; }
+  .bagnote{ margin:8px 0 0; color:var(--gold); font:12px var(--sans); }
+  .teamhdr .tcount{ margin-left:8px; color:var(--ink-dim); letter-spacing:1px; } .teamhdr .tcount.ok{ color:inherit; }
+  .bagtoks{ display:flex; flex-wrap:wrap; gap:12px; padding:6px 2px 8px; }
+  .bagtoks .token{ position:relative; top:auto; left:auto; --sc:.92; cursor:pointer; opacity:.42; filter:grayscale(.7) brightness(.85);
+    transition:opacity .15s, filter .15s, translate .15s, box-shadow .15s; }
+  .bagtoks .token:hover{ opacity:.85; filter:none; translate:0 -2px; }
+  .bagtoks .token.on{ opacity:1; filter:none; translate:0 -3px; box-shadow:0 0 0 3px var(--gold), 0 0 18px rgba(232,178,58,.55), 0 6px 14px rgba(0,0,0,.7); }
+  .bagtoks .token .btag{ position:absolute; top:5px; left:50%; translate:-50% 0; z-index:4; background:#1a0608; color:var(--gold); border-radius:6px; padding:0 4px; font:600 8px var(--sans); white-space:nowrap; }
+  .bagfoot{ margin-top:12px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; } .bagfoot .bagstate{ margin-left:8px; }
+  .btn:disabled{ opacity:.45; cursor:default; }
   .presets{ display:flex; flex-wrap:wrap; gap:6px; flex:1; align-items:center; }
   .preset{ border:1px solid #6a2a30; background:#2a0c10; color:#ffe9d6; border-radius:14px; padding:3px 10px; cursor:pointer; font:13px var(--serif); white-space:nowrap; }
   .preset:hover{ border-color:var(--gold); } .preset.on{ border-color:var(--gold); background:#4a1a14; color:var(--gold); }
@@ -4494,24 +4512,74 @@ function seatManager(){
   }
   draw();
 }
+// The bag builder (key 5): every character on the script as a round token, like the official
+// Grimoire. Click a token to put it in the bag (it lights up); click again to take it out. Each team
+// row says how many it has against how many this player count needs. Shuffle deals a random legal
+// bag; Clear empties it.
+// The Drunk never goes in the bag itself (official convention): it sits in a Townsfolk's place,
+// and after the deal the ST puts "Is The Drunk" on the Townsfolk who will be it. So toggling the
+// Drunk here doesn't add a token — it moves one slot from Outsider to Townsfolk in the tally and
+// reminds the ST after dealing.
+let bagLast=null;   // {n, sel:[...], drunk} — reopening 5 for the same player count keeps your picks
 function bagBuilder(){
   const n=seatSetup.length, base=DIST[n]; if(!base){ statusEl.textContent='need 5-15 seats'; return; }
-  let sel=new Set();
-  const counts=()=>{ const c={townsfolk:0,outsider:0,minion:0,demon:0}; sel.forEach(id=>c[teamOf(id)]++); return c; };
-  const required=()=>{ let [tf,out,mn,dm]=base; if(sel.has('baron')){out+=2;tf-=2;} return {townsfolk:tf,outsider:out,minion:mn,demon:dm}; };
+  const keep = bagLast && bagLast.n===n;
+  let sel=new Set(keep?bagLast.sel:[]), drunk=keep?bagLast.drunk:false;
+  const remember=()=>{ bagLast={n, sel:[...sel], drunk}; };
+  const counts=()=>{ const c={townsfolk:0,outsider:drunk?1:0,minion:0,demon:0}; sel.forEach(id=>c[teamOf(id)]++); return c; };
+  // What the bag should hold. The Baron adds two Outsiders; a Drunk is an Outsider whose token in
+  // the bag is a Townsfolk, so it counts on both sides (one Outsider, one extra Townsfolk token).
+  const required=()=>{ let [tf,out,mn,dm]=base; if(sel.has('baron')){out+=2;tf-=2;}
+    return {townsfolk:tf+(drunk?1:0),outsider:out,minion:mn,demon:dm}; };
+  const LABEL={townsfolk:'Townsfolk',outsider:'Outsiders',minion:'Minions',demon:'Demon'};
+  function shuffle(){
+    const pool=t=>refData.script.filter(r=>r.team===t).map(r=>r.id);
+    const take=(arr,k)=>{ const a=arr.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a.slice(0,Math.max(0,k)); };
+    let [tf,out,mn,dm]=base;
+    const minions=take(pool('minion'),mn), demons=take(pool('demon'),dm);
+    if(minions.includes('baron')){ out+=2; tf-=2; }
+    const outs=take(pool('outsider'),out);
+    drunk=outs.includes('drunk');
+    const tfs=take(pool('townsfolk'), tf+(drunk?1:0));
+    sel=new Set([...tfs, ...outs.filter(x=>x!=='drunk'), ...minions, ...demons]);
+  }
+  function tok(r){
+    const isDrunk=(r.id==='drunk'), on=isDrunk?drunk:sel.has(r.id);
+    const evil=(r.team==='minion'||r.team==='demon');
+    const title = isDrunk
+      ? `Drunk — ${r.ability}\n\nThe Drunk isn't put in the bag: it takes a Townsfolk's place. Click to plan one in; after dealing, put "Is The Drunk" on the Townsfolk who will be it.`
+      : `${r.name} — ${r.ability}`;
+    return `<div class="token btok ${evil?'align-evil':'align-good'}${on?' on':''}${isDrunk?' drunk':''}" data-cid="${r.id}" title="${esc(title)}">`
+      +`<div class="tface"><img class="ic" src="${ICON(r.id)}" alt="" onerror="this.style.display='none'">`
+      +`<svg class="curve" viewBox="0 0 74 74"><defs><path id="bagarc-${r.id}" d="M 3.51,42.88 A 34,34 0 0 0 70.49,42.88"/></defs>`
+      +`<text font-size="9" style="fill:${TXTCOL[r.team]}"><textPath href="#bagarc-${r.id}" startOffset="50%" text-anchor="middle">${esc(r.name.toUpperCase())}</textPath></text></svg></div>`
+      +(isDrunk&&on?`<span class="btag">after deal</span>`:'')+`</div>`;
+  }
   function draw(){
-    const c=counts(), req=required(), legal=TEAMS.every(t=>c[t]===req[t]);
-    const cs=TEAMS.map(t=>`${t}: <b class="${c[t]===req[t]?'ok':'bad'}">${c[t]}/${req[t]}</b>`).join(' &nbsp; ')
-      +(legal?'':' &nbsp; <span class="muted">(off-standard bag — you can still deal)</span>');
-    overlay.innerHTML=`<div class="panel"><h3>Build the bag (${n} players)</h3><div class="counts">${cs}</div>`
+    const c=counts(), req=required(), legal=TEAMS.every(t=>c[t]===req[t]), total=sel.size;
+    const notes=[];
+    if(sel.has('baron')) notes.push('Baron: +2 Outsiders, −2 Townsfolk');
+    if(drunk) notes.push('Drunk: one Townsfolk token will be the Drunk');
+    overlay.innerHTML=`<div class="panel bagpanel"><div class="baghead"><h3>Build the bag <span class="muted">(${n} players)</span></h3>`
+      +`<div class="bagsum">${TEAMS.map(t=>`<span class="tally ${c[t]===req[t]?'ok':c[t]>req[t]?'over':'short'}" style="--tc:${TCOL[t]}">${c[t]}/${req[t]} ${LABEL[t]}</span>`).join('')}</div></div>`
+      +(notes.length?`<div class="bagnote">${notes.join(' · ')}</div>`:'')
       +TEAMS.map(t=>{ const rows=refData.script.filter(r=>r.team===t);
-        return `<div class="teamhdr">${t}</div><div class="picker">`+rows.map(r=>{
-          if(r.id==='drunk') return `<div class="pick off" title="The Drunk is never in the bag — after dealing, add the 'Is the Drunk' token to a Townsfolk"><img class="pic" src="${ICON(r.id)}" onerror="this.style.display='none'">${esc(r.name)}</div>`;
-          return `<div class="pick ${sel.has(r.id)?'sel':''}" data-cid="${r.id}" style="color:${TCOL[t]}"><img class="pic" src="${ICON(r.id)}" onerror="this.style.display='none'">${esc(r.name)}</div>`; }).join('')+`</div>`; }).join('')
-      +`<div style="margin-top:12px"><button class="btn" id="deal2">Deal &amp; open grimoire</button> <button class="btn ghost" id="cancel2">Cancel</button></div></div>`;
+        return `<div class="teamhdr" style="color:${TCOL[t]}">${LABEL[t]} <span class="tcount ${c[t]===req[t]?'ok':''}">${c[t]} / ${req[t]}</span></div>`
+          +`<div class="bagtoks">`+rows.map(tok).join('')+`</div>`; }).join('')
+      +`<div class="bagfoot"><button class="btn" id="deal2" title="${total?'':'An empty bag deals a random one'}">Deal &amp; open grimoire</button>`
+      +` <button class="btn ghost" id="shuf2" title="Fill the bag with a random legal setup (S)">&#127922; Shuffle</button>`
+      +` <button class="btn ghost" id="clear2" ${total||drunk?'':'disabled'}>Clear</button>`
+      +` <button class="btn ghost" id="cancel2">Cancel</button>`
+      +`<span class="muted bagstate">${legal?'&#10003; Legal bag':(total?'Off-standard bag — you can still deal':'Click tokens to add them, or Shuffle')}</span></div></div>`;
     overlay.classList.add('on');
-    overlay.querySelectorAll('.pick[data-cid]').forEach(el=>el.onclick=()=>{ const id=el.dataset.cid; sel.has(id)?sel.delete(id):sel.add(id); draw(); });
-    $('#cancel2').onclick=closeOverlay; $('#deal2').onclick=async()=>{ closeOverlay(); await stNew(seatSetup.slice(),[...sel]); };
+    overlay.querySelectorAll('.btok').forEach(el=>el.onclick=()=>{ const id=el.dataset.cid;
+      if(id==='drunk') drunk=!drunk; else sel.has(id)?sel.delete(id):sel.add(id);
+      remember(); draw(); });
+    $('#shuf2').onclick=()=>{ shuffle(); remember(); draw(); };
+    $('#clear2').onclick=()=>{ sel=new Set(); drunk=false; remember(); draw(); };
+    $('#cancel2').onclick=closeOverlay;
+    $('#deal2').onclick=async()=>{ const d=drunk; closeOverlay(); bagLast=null; await stNew(seatSetup.slice(),[...sel]);
+      if(d && !/error/.test(statusEl.textContent)) statusEl.textContent='Dealt. Now put "Is The Drunk" on the Townsfolk who will be the Drunk.'; };
   }
   draw();
 }
@@ -4999,6 +5067,7 @@ document.addEventListener('keydown',e=>{
   const k=e.key.toLowerCase();
   if(k==='1'){ e.preventDefault(); overlay.classList.contains('on')?closeOverlay():seatManager(); }
   else if(k==='5'){ e.preventDefault(); overlay.classList.contains('on')?closeOverlay():bagBuilder(); }
+  else if(k==='s' && overlay.querySelector('#shuf2')){ e.preventDefault(); overlay.querySelector('#shuf2').click(); }   // S = shuffle, in the bag builder
   else if(k==='n'){ e.preventDefault(); if(!e.repeat) startPhaseHold(); }   // HOLD a full second — see startPhaseHold
   else if(k==='g'){ e.preventDefault(); if(!e.repeat) startEndHold(); }     // HOLD a full second to END the game
   else if(k==='p'){ e.preventDefault(); overlay.classList.contains('on')?closeOverlay():openTalksViewer(); }

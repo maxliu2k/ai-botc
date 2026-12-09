@@ -77,10 +77,14 @@ You play the Storyteller, so nothing happens until you do it. A typical game:
    in one click: *Rainbow 8*, *Turing 8* (the Turing Games loadout: Sol, Terra,
    Sonnet, Opus, Flash, Pro, Kimi, Grok) or *Every model* (all fifteen). **+ Save current** stores
    the lineup below as your own preset in this browser; click its × to delete it.
-2. **Deal: press `5`.** This opens the bag builder. Pick the characters for this
-   game; the counts at the top say how many of each team the player count needs.
-   Then click **Deal & open grimoire**. Each seat's token now shows its true
-   character.
+2. **Deal: press `5`.** This opens the bag builder: every character as a round
+   token. Click a token to put it in the bag (it lights up) and again to take it
+   out; hover one to read its ability. The counts on each team row say how many
+   that team has against how many the player count needs. **Shuffle** (or `S`)
+   fills the bag with a random legal setup. The Drunk never goes in the bag
+   itself: selecting it plans one in, and after the deal you put *Is The Drunk*
+   on the Townsfolk who will be it. Then click **Deal & open grimoire**. Each
+   seat's token now shows its true character.
 3. **Night 1.** Click a player's square to open your **private chat** with them.
    Tell each one what they learn ("You are the Empath. You learn 1.") and ask
    for their night choices ("Poisoner, who do you poison?"). They answer in plain
@@ -108,7 +112,7 @@ You play the Storyteller, so nothing happens until you do it. A typical game:
 | Key or action | What it does |
 | --- | --- |
 | `1` | Seat manager: how many players and which models |
-| `5` | Bag builder: pick the characters and deal |
+| `5` | Bag builder: pick the characters and deal (`S` shuffles a random bag) |
 | hold `N` | Switch between night and day |
 | hold `G` | End the game and reveal everyone |
 | `P` | Every whisper so far |
