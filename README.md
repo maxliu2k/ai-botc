@@ -78,13 +78,14 @@ You play the Storyteller, so nothing happens until you do it. A typical game:
    Sonnet, Opus, Flash, Pro, Kimi, Grok) or *Every model* (all fifteen). **+ Save current** stores
    the lineup below as your own preset in this browser; click its × to delete it.
 2. **Deal: press `5`.** This opens the bag builder: every character as a round
-   token. Click a token to put it in the bag (it lights up) and again to take it
-   out; hover one to read its ability. The counts on each team row say how many
-   that team has against how many the player count needs. **Shuffle** (or `S`)
-   fills the bag with a random legal setup. The Drunk never goes in the bag
-   itself: selecting it plans one in, and after the deal you put *Is The Drunk*
-   on the Townsfolk who will be it. Then click **Deal & open grimoire**. Each
-   seat's token now shows its true character.
+   token, with the bag as a tray at the top. Click a token and it flies into the
+   bag; click it there and it flies back. Hover one to read its ability. The
+   counts on each team row say how many that team has against how many the player
+   count needs. **Shuffle** (or `S`) sends the bag's tokens home and flies in a
+   random legal setup. The Drunk is always greyed out because it never goes in
+   the bag: to have one, put one extra Townsfolk in (one Outsider fewer), then
+   after the deal put *Is The Drunk* on the Townsfolk who will be it. Then click
+   **Deal & open grimoire**. Each seat's token now shows its true character.
 3. **Night 1.** Click a player's square to open your **private chat** with them.
    Tell each one what they learn ("You are the Empath. You learn 1.") and ask
    for their night choices ("Poisoner, who do you poison?"). They answer in plain
