@@ -1383,6 +1383,61 @@ def test_seat_status_shows_the_count_to_beat_after_a_tie() -> None:
     assert "block_empty_after_tie_at" not in botc_agents._seat_status(game, 0)
 
 
+def test_a_private_chat_is_saved_when_it_lands() -> None:
+    """A chat emits no event, so it used to reach the save only with the next board change: a
+    restart after the night's chats lost the info the seats had been given."""
+    from app import botc_server
+
+    class _Req:
+        async def json(self): return {"seat": 2, "model": "Yellow", "message": "You learn 1."}
+
+    async def fake_stream(*a, **k): return "Thanks."
+    saved = {k: botc_server.STATE.get(k) for k in ("game", "events", "chats")}
+    persist, stream = botc_server._persist, botc_server._stream_text
+    writes = []
+    botc_server._persist = lambda *a, **k: writes.append(1)   # never write a real save
+    botc_server._stream_text = fake_stream                     # never call a model
+    try:
+        game = BotcGame(SEATS_10[:8])
+        botc_server.STATE.update(game=game, events=[], chats={})
+        asyncio.run(botc_server.st_chat(_Req()))
+        assert writes, "the chat was not saved"
+        assert botc_server.STATE["chats"][2][0]["text"] == "You learn 1."
+    finally:
+        botc_server._persist, botc_server._stream_text = persist, stream
+        botc_server.STATE.update(saved)
+
+
+def test_the_phase_waits_for_running_ai_turns() -> None:
+    """Changing phase while whispers or dawn words run would land their lines in the wrong phase.
+    And the end-of-day line says "were" for two executions."""
+    from app import botc_server
+    from app.botc import PHASE_DAY_DISCUSSION
+
+    class _Req:
+        def __init__(self, body): self._body = body
+        async def json(self): return self._body
+
+    saved = {k: botc_server.STATE.get(k) for k in ("game", "events", "ai_busy", "dawn_pending")}
+    persist, archive = botc_server._persist, botc_server._archive
+    botc_server._persist = botc_server._archive = lambda *a, **k: None   # never write a real save
+    try:
+        game = BotcGame(SEATS_10[:8])
+        game.st_set_phase(PHASE_DAY_DISCUSSION, day=1)
+        botc_server.STATE.update(game=game, events=[], ai_busy=True, dawn_pending=set())
+        r = asyncio.run(botc_server.st_op(_Req({"op": "toggle_phase"})))
+        assert r.status_code == 409 and game.state.current_phase == PHASE_DAY_DISCUSSION
+        botc_server.STATE["ai_busy"] = False
+        for s in (1, 2):   # two executions today (a Mayor-less edge case, but the line must read right)
+            game.st_set_alive(s, False); game.st_log_death(s, "execution")
+        r = asyncio.run(botc_server.st_op(_Req({"op": "toggle_phase"})))
+        assert r.status_code == 200 and "NIGHT" in game.state.current_phase
+        assert any("were executed." in line for line in game.seat_log(0).splitlines())
+    finally:
+        botc_server._persist, botc_server._archive = persist, archive
+        botc_server.STATE.update(saved)
+
+
 if __name__ == "__main__":
     test_default_distribution_10()
     test_every_player_count_setup_is_legal()

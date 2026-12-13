@@ -896,6 +896,9 @@ async def st_op(req: Request) -> JSONResponse:
         elif op == "set_red_herring":
             game.st_set_red_herring(body.get("seat"))
         elif op == "toggle_phase":
+            if STATE.get("ai_busy"):   # whispers or dawn words mid-run would land in the wrong phase
+                return JSONResponse({"error": "AI turns are still running (whispers or dawn words). "
+                                     "Wait for them, or press Stop, then change the phase."}, status_code=409)
             stt = game.state
             if "NIGHT" in stt.current_phase:
                 for s in sorted(STATE["dawn_pending"]):   # the night's deaths land now, logged to the night
@@ -918,7 +921,8 @@ async def st_op(req: Request) -> JSONResponse:
                 executed = [game.call_name(d["player_id"]) for d in stt.deaths_history
                             if d.get("cause") == "execution" and d.get("day_number") == stt.day_number]
                 game.feed(f"End of Day {stt.day_number}: "
-                          + (" and ".join(executed) + " was executed." if executed else "nobody was executed."))
+                          + (" and ".join(executed) + (" were" if len(executed) > 1 else " was") + " executed."
+                             if executed else "nobody was executed."))
                 game.st_set_phase(botc.PHASE_NIGHT, night=stt.night_number + 1)
         elif op == "record_nomination":
             game.st_record_nomination(int(body["nominator"]), int(body["nominee"]),
@@ -972,6 +976,9 @@ async def st_chat(req: Request) -> JSONResponse:
     game.feed(f"Storyteller, privately to you: {message}", to=[seat])
     if reply:
         game.feed(f"You, privately to the Storyteller: {reply}", to=[seat])
+    # Save now. A chat emits no event, so it used to reach the disk only with the next board
+    # change: a restart after the night's chats lost the info the seats had been given.
+    _persist()
     return JSONResponse({"reply": reply, "alias": alias})
 
 
@@ -4562,6 +4569,16 @@ async function dayFlowAction(a){
 dayflowEl.addEventListener('click',e=>{ const b=e.target.closest('[data-df]'); if(b) dayFlowAction(b.dataset.df); });
 
 function seatManager(){
+  // Mid-game the seats are fixed. Done used to rebuild them from this list, which blanked the
+  // dealt board on this page (the server still had the game; only a reload brought it back).
+  if(dealt && !isEnded()){
+    const ids=Object.keys(seats).map(Number).sort((a,b)=>a-b);
+    overlay.innerHTML=`<div class="panel"><h3>Seats &amp; models</h3>`
+      +ids.map(s=>`<div class="srow"><label>Seat ${s+1}</label><span>${esc(seats[s].name||'')}</span></div>`).join('')
+      +`<p class="muted" style="margin-top:10px">The seats are fixed while a game is dealt. End the game (hold G) or Abort it to change them.</p>`
+      +`<div style="margin-top:12px"><button class="btn" id="done">Close</button></div></div>`;
+    overlay.classList.add('on'); $('#done').onclick=closeOverlay; return;
+  }
   let naming=false;   // the "Save as preset" name box is open
   function draw(){
     const n=seatSetup.length, mine=loadPresets();
@@ -4637,7 +4654,8 @@ function bagBuilder(){
     +`<div class="bagnote"></div>`
     +TEAMS.map(t=>`<div class="teamhdr" style="color:${TCOL[t]}">${LABEL[t]} <span class="tcount" data-t="${t}"></span></div>`
       +`<div class="bagtoks">`+script.filter(r=>r.team===t).map(r=>`<div class="bslot" data-slot="${r.id}">${tokHtml(r)}</div>`).join('')+`</div>`).join('')
-    +`<div class="bagfoot"><button class="btn" id="deal2">Deal &amp; open grimoire</button>`
+    +(dealt && !isEnded() ? `<div class="bagnote" style="display:block">A game is in progress. Dealing replaces it (the current game is kept in games/ as unfinished).</div>` : '')
+    +`<div class="bagfoot"><button class="btn" id="deal2">${dealt && !isEnded() ? 'Replace the current game' : 'Deal &amp; open grimoire'}</button>`
     +` <button class="btn ghost" id="shuf2" title="Fill the bag with a random legal setup (S)">&#127922; Shuffle</button>`
     +` <button class="btn ghost" id="clear2">Clear</button> <button class="btn ghost" id="cancel2">Cancel</button>`
     +`<span class="muted bagstate"></span></div></div>`;
@@ -4741,7 +4759,11 @@ function renderHdrCtl(){
   // for whispers now; the P key still opens the all-days viewer if ever needed.)
   if(pendingResume && !dealt) html+=`<button class="hbtn" data-hc="resume" title="Continue the game the server is still holding">&#8635; Resume game</button>`;
   if(!dealt){ /* nothing in the header — press 5 to build the bag and deal */ }
-  else if(isEnded()) html+=`<button class="hbtn" data-hc="new">&#43; New Game</button>`;
+  else if(isEnded()){
+    // Closing "Which side won?" used to strand the reveal with no winner and no way back to it.
+    if(revealMode && !revealVictor && !gameWinner) html+=`<button class="hbtn" data-hc="victor">&#127942; Call the winner</button>`;
+    html+=`<button class="hbtn" data-hc="new">&#43; New Game</button>`;
+  }
   else html+=`<button class="hbtn abort" data-hc="abort" title="Wipe this game without revealing the Grimoire">Abort</button>`;
   // The Spy sees the Grimoire. Rather than the ST retyping the whole board into its chat, copy
   // it as text ready to paste. Shown whenever a game is dealt (a Spy can die and still be worth
@@ -4874,7 +4896,7 @@ function askVictor(){
     // The fireworks ARE the announcement — no giant text. They start the instant the winner
     // is named and keep going through the whole reveal.
     fireworksStart(revealVictor==='GOOD'?'good':'evil');
-    statusEl.textContent=revealVictor+' wins — turn the seats over.';
+    statusEl.textContent=revealVictor+(Object.keys(seats).every(x=>revealed.has(+x)) ? ' wins.' : ' wins — turn the seats over.');
   });
 }
 // A seat's post-game reflection, with the full truth revealed.  Cached so re-clicking just re-shows it.
@@ -4904,7 +4926,7 @@ function resetGame(){
 }
 function newGame(){ resetGame(); logEl.innerHTML=''; startGame(); }
 $('#hdrctl').addEventListener('click',e=>{ const b=e.target.closest('[data-hc]'); if(!b) return;
-  const a=b.dataset.hc; if(a==='talks') openTalksViewer(); else if(a==='bag') bagBuilder(); else if(a==='new') newGame(); else if(a==='resume') resumeGame(); else if(a==='abort') abortGame(); else if(a==='grim') copyGrimoire(); });
+  const a=b.dataset.hc; if(a==='talks') openTalksViewer(); else if(a==='bag') bagBuilder(); else if(a==='new') newGame(); else if(a==='resume') resumeGame(); else if(a==='abort') abortGame(); else if(a==='grim') copyGrimoire(); else if(a==='victor') askVictor(); });
 
 // ---- Whisper viewer: every group's whispers, as a chat ----
 function threadHtml(t){
@@ -5132,6 +5154,7 @@ circleEl.addEventListener('click',e=>{
       pendingAnim={}; pendingAnim[s]={type:'unface'};
       layoutCircle();
       clearTimeout(settleT); settleT=setTimeout(()=>layoutCircle(), FLIP_MS+SETTLE_PAD_MS);
+      if(!revealVictor && !gameWinner && Object.keys(seats).every(x=>revealed.has(+x))) setTimeout(askVictor, FLIP_MS);
     }
     postGameComment(s);
     return;
@@ -5192,8 +5215,33 @@ function startPhaseHold(){
   showHoldMeter('Hold to change phase');
   nHoldT=setTimeout(()=>{
     nHolding=false; nConsumed=true; phaseHoldEl.classList.remove('on');
-    if(dealt) op({op:'toggle_phase'});
+    if(dealt) advancePhase();
   }, 1000);
+}
+// Holding N used to flip the phase whatever was going on. A vote in flight was thrown away (its
+// result came back after the nomination was gone), the nominations pass and its "counting…" line
+// carried on into later days, and a living player left on the block was never executed. Now a
+// running turn has to finish first, the day's open flows close with it, and the block is asked about.
+async function advancePhase(){
+  const night=/NIGHT/.test((lastPhase&&lastPhase.phase)||'');
+  if(nomination){ statusEl.textContent=`Finish the nomination of ${callName(nomination.nominee)} first: Mark, Close or Cancel it.`; return; }
+  if(noms.busy || disc.busy){ statusEl.textContent='A seat is still taking its turn. Pause, or wait for it, then hold N again.'; return; }
+  if(!night && blockSeat!=null && seats[blockSeat] && seats[blockSeat].alive){ endDayPrompt(); return; }
+  await closeDayFlows(); op({op:'toggle_phase'});
+}
+async function closeDayFlows(){ if(noms.active) nomsEnd(false); if(disc.active) await discEnd(); statusEl.textContent=''; }
+function endDayPrompt(){
+  const s=blockSeat, nm=esc(callName(s));
+  overlay.innerHTML=`<div class="panel"><h3>${nm} is on the block</h3>`
+    +`<p class="muted">With ${blockVotes} vote${blockVotes===1?'':'s'}. At the end of the day, the player on the block is executed.</p>`
+    +`<div style="margin-top:12px"><button class="btn" id="edExec">Execute ${nm} and end the day</button> `
+    +`<button class="btn ghost" id="edSkip">End the day without an execution</button> <button class="btn ghost" id="edCancel">Cancel</button></div></div>`;
+  overlay.classList.add('on');
+  $('#edCancel').onclick=closeOverlay;
+  $('#edSkip').onclick=async()=>{ closeOverlay(); await closeDayFlows(); op({op:'toggle_phase'}); };
+  // The kill goes through first and plays its flip; night falls once it has landed.
+  $('#edExec').onclick=async()=>{ closeOverlay(); await closeDayFlows(); await op({op:'toggle_alive',seat:s});
+    setTimeout(()=>op({op:'toggle_phase'}), FLIP_MS+SETTLE_PAD_MS); };
 }
 function cancelPhaseHold(){ clearTimeout(nHoldT); nHolding=false; if(phaseHoldEl) phaseHoldEl.classList.remove('on'); }
 // Hold G to END the game (mirrors the hold-N pattern) — a deliberate hold, not a stray keypress.
