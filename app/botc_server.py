@@ -2788,7 +2788,7 @@ let pendingAnim={}, dealFlag=false, settleT=0, clearT=0;  // one-shot token anim
 let bluffAnim={}, bluffSettleT=0;  // one-shot spin for a bluff token when it's (re)selected; bluffSettleT = its post-spin settle
 // Animation lengths, mirrored from the CSS. The settle re-renders below MUST outlast these or they
 // cut the animation off mid-spin — keep them in step with the .anim-* rules.
-const FLIP_MS=900, DEAL_MS=2400, DEAL_STAGGER_MS=380, SETTLE_PAD_MS=90;
+const FLIP_MS=900, DEAL_MS=2400, DEAL_STAGGER_MS=380, DEAL_TEAM_GAP_MS=450, SETTLE_PAD_MS=90;
 // Vote sweep: 0.5s per character, split into an eased hop to the next seat and a short hold on it.
 // The hold is what makes it read as a clock ticking round rather than a smooth pan; the easing is
 // what keeps the hop organic. SWEEP_TRAVEL_MS is fed to CSS as --step and is also the delay before
@@ -5245,14 +5245,21 @@ function handle(evt){
       reminderTokens=(grimoire&&grimoire.reminder_tokens)||[]; bluffs=(grimoire&&grimoire.demon_bluffs)||[]; redHerring=grimoire&&grimoire.red_herring_seat;
       revealed.clear(); revealVictor=null; revealMode=false; document.body.classList.remove('reveal'); clearTimeout(clearT); squareEl.classList.remove('clearing'); nomination=null; nomPending=null; blockSeat=null; blockVotes=0; dealt=true; squareEl.classList.add('dealt');
       gameWinner=null; talkThreads={}; talkOrder=[]; talkTurnLines=new Set(); clearThinking(); renderHdrCtl();   // a fresh deal is a fresh game
-      // Deal: spin every token in (up/down), staggered by seat order, as the character fades in.
-      pendingAnim={}; const nS=Object.keys(seats).length;
-      Object.keys(seats).map(Number).sort((a,b)=>a-b).forEach((seat,i)=>pendingAnim[seat]={type:'deal',delay:i*DEAL_STAGGER_MS});
+      // Deal: spin every token in (up/down) as the character fades in, a team at a time: the Demon
+      // first, then the Minions, the Outsiders and the Townsfolk (by seat within a team), with an
+      // extra beat between teams so each reads as a group.
+      pendingAnim={};
+      const DEAL_RANK={demon:0,minion:1,outsider:2,townsfolk:3}, rk=s=>{ const r=DEAL_RANK[teamOf(seats[s].character)]; return r==null?4:r; };
+      let lastDelay=0;
+      Object.keys(seats).map(Number).sort((a,b)=>rk(a)-rk(b)||a-b).forEach((seat,i,arr)=>{
+        const groups=new Set(arr.slice(0,i+1).map(rk)).size-1;   // team boundaries crossed so far
+        lastDelay=i*DEAL_STAGGER_MS+groups*DEAL_TEAM_GAP_MS;
+        pendingAnim[seat]={type:'deal',delay:lastDelay}; });
       dealFlag=true;
       layoutCircle(); renderHub(null); renderRef();
       // Once the last token has finished dealing, re-render clean so tokens settle to their
       // final static state (drops the one-shot anim class; borders rest at their alignment colour).
-      clearTimeout(settleT); settleT=setTimeout(()=>{ if(dealt&&!revealMode) layoutCircle(); }, (nS-1)*DEAL_STAGGER_MS+DEAL_MS+SETTLE_PAD_MS);
+      clearTimeout(settleT); settleT=setTimeout(()=>{ if(dealt&&!revealMode) layoutCircle(); }, lastDelay+DEAL_MS+SETTLE_PAD_MS);
       break; }
     case 'st_state': { const g=evt.grimoire, tc=g.true_characters||{}, bel=g.believed_characters||{};
       if(dealFlag){
