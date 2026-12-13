@@ -776,6 +776,15 @@ async def st_new(req: Request) -> JSONResponse:
         game = botc.BotcGame(list(seats), force_characters=chars, pick_bluffs=False,
                              enforce_distribution=False)
         _normalize_aliases(game)   # route AI turns by the short alias; keep full names for display
+        # The bag builder's Drunk: a Townsfolk token in the bag that is really the Drunk. Whoever
+        # draws it believes they're that Townsfolk; the grimoire gets "Is The Drunk" on them.
+        drunk_as = body.get("drunk_as")
+        if drunk_as:
+            seat = next((p.player_id for p in game.state.players if p.character == drunk_as), None)
+            if seat is None or botc.team_of(drunk_as) != botc.TEAM_TOWNSFOLK:
+                raise botc.BotcSetupError(f"drunk_as {drunk_as!r} is not a Townsfolk in the bag")
+            game.st_set_character(seat, "drunk", believed=drunk_as)
+            game.st_add_reminder(seat, "Is The Drunk", "drunk", "reminder")
     except botc.BotcSetupError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     _archive()   # the game being replaced is kept before the new deal overwrites the save
@@ -2261,6 +2270,7 @@ _INDEX_HTML = r"""<!doctype html>
   .bagtoks .token:hover{ opacity:.9; filter:none; translate:0 -2px; }
   .bagpanel .token.off, .bagpanel .token.off:hover{ opacity:.22; filter:grayscale(1); translate:none; cursor:not-allowed; }
   .bagpanel .token.flying{ z-index:20; }
+  .bagpanel .token .dtag{ position:absolute; top:4px; left:50%; translate:-50% 0; z-index:5; background:#3a1a0a; color:#f2c46b; border:1px solid #8a5a2a; border-radius:6px; padding:0 4px; font:700 8px var(--sans); letter-spacing:.5px; }
   .bagfoot{ margin-top:12px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; } .bagfoot .bagstate{ margin-left:8px; }
   .btn:disabled{ opacity:.45; cursor:default; }
   .presets{ display:flex; flex-wrap:wrap; gap:6px; flex:1; align-items:center; }
@@ -4525,14 +4535,18 @@ function seatManager(){
 // Shuffle (or S) sends the bag's tokens home, then flies a random legal bag in one token at a time.
 // The Drunk is never in the bag (official convention): it stays greyed out, and a Drunk is made after
 // the deal by putting "Is The Drunk" on a Townsfolk, so that bag holds one Townsfolk too many and
-// one Outsider too few.
-let bagLast=null;   // {n, sel:[...]}: reopening 5 for the same player count keeps your picks
+// one Outsider too few. Shuffle does that itself when the Baron needs a fourth Outsider (9, 12 and 15
+// players, where Butler, Recluse and Saint are all there is): one random extra Townsfolk in the bag is
+// tagged DRUNK (drunkAs), and the deal makes whoever draws it the Drunk.
+let bagLast=null;   // {n, sel:[...], drunkAs}: reopening 5 for the same player count keeps your picks
 function bagBuilder(){
   const n=seatSetup.length, base=DIST[n]; if(!base){ statusEl.textContent='need 5-15 seats'; return; }
-  let sel=new Set(bagLast && bagLast.n===n ? bagLast.sel : []), busy=false;
+  const keep=bagLast && bagLast.n===n;
+  let sel=new Set(keep ? bagLast.sel : []), drunkAs=keep ? bagLast.drunkAs : null, busy=false;
   const script=refData.script, LABEL={townsfolk:'Townsfolk',outsider:'Outsiders',minion:'Minions',demon:'Demon'};
   const rank=id=>{ const i=script.findIndex(r=>r.id===id); return TEAMS.indexOf(script[i].team)*100+i; };
-  const counts=()=>{ const c={townsfolk:0,outsider:0,minion:0,demon:0}; sel.forEach(id=>c[teamOf(id)]++); return c; };
+  // The DRUNK-tagged Townsfolk token is really an Outsider, so it counts as one.
+  const counts=()=>{ const c={townsfolk:0,outsider:0,minion:0,demon:0}; sel.forEach(id=>c[id===drunkAs?'outsider':teamOf(id)]++); return c; };
   const required=()=>{ let [tf,out,mn,dm]=base; if(sel.has('baron')){out+=2;tf-=2;} return {townsfolk:tf,outsider:out,minion:mn,demon:dm}; };
   const reduce=window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   function tokHtml(r){
@@ -4568,6 +4582,8 @@ function bagBuilder(){
     [...sel].sort((a,b)=>rank(a)-rank(b)).forEach(id=>tray.appendChild(tokEl(id)));   // bag order: by team, then script
     els.forEach(e=>{ if(!sel.has(e.dataset.cid)){ const s=slotEl(e.dataset.cid); if(e.parentNode!==s) s.appendChild(e); } });
     panel.querySelectorAll('.bslot').forEach(s=>s.classList.toggle('empty', !s.firstElementChild));
+    els.forEach(e=>{ const on=(e.dataset.cid===drunkAs); e.classList.toggle('isdrunk', on);
+      const tag=e.querySelector('.dtag'); if(on && !tag) e.insertAdjacentHTML('beforeend','<span class="dtag">DRUNK</span>'); else if(!on && tag) tag.remove(); });
     tray.querySelectorAll('.trayslot').forEach(x=>x.remove());
     for(let i=sel.size;i<n;i++) tray.insertAdjacentHTML('beforeend','<div class="trayslot"></div>');   // the bag's empty places
     if(!reduce) els.forEach(e=>{
@@ -4581,14 +4597,15 @@ function bagBuilder(){
       const my=e._fly=(e._fly||0)+1;   // a newer flight of this token owns the cleanup, not this one
       setTimeout(()=>{ if(e._fly===my){ e.style.transition=''; e.classList.remove('flying'); } }, d+620);
     });
-    bagLast={n, sel:[...sel]};
+    bagLast={n, sel:[...sel], drunkAs};
     tally();
   }
   function tally(){
     const c=counts(), req=required(), legal=TEAMS.every(t=>c[t]===req[t]);
     panel.querySelector('.bagsum').innerHTML=TEAMS.map(t=>`<span class="tally ${c[t]===req[t]?'ok':c[t]>req[t]?'over':''}" style="--tc:${TCOL[t]}">${c[t]}/${req[t]} ${LABEL[t]}</span>`).join('');
     panel.querySelectorAll('.tcount').forEach(s=>{ const t=s.dataset.t; s.textContent=`${c[t]} / ${req[t]}`; s.classList.toggle('ok', c[t]===req[t]); });
-    panel.querySelector('.bagnote').textContent = sel.has('baron') ? 'Baron: +2 Outsiders, −2 Townsfolk' : '';
+    panel.querySelector('.bagnote').textContent = [sel.has('baron') ? 'Baron: +2 Outsiders, −2 Townsfolk' : '',
+      drunkAs ? `Drunk: whoever draws the ${nameOf(drunkAs)} is really the Drunk (they'll believe they're the ${nameOf(drunkAs)})` : ''].filter(Boolean).join(' · ');
     const drunkBag = c.townsfolk===req.townsfolk+1 && c.outsider===req.outsider-1 && c.minion===req.minion && c.demon===req.demon;
     panel.querySelector('.bagstate').innerHTML = legal ? '&#10003; Legal bag'
       : drunkBag ? 'One Townsfolk over, one Outsider short: right if a Townsfolk will be the Drunk'
@@ -4600,36 +4617,40 @@ function bagBuilder(){
     const pool=t=>script.filter(r=>r.team===t && r.id!=='drunk').map(r=>r.id);
     const take=(arr,k)=>{ const a=arr.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a.slice(0,Math.max(0,k)); };
     let [tf,out,mn,dm]=base;
-    // The Baron needs two more Outsiders than the count already asks for; with the Drunk out of the
-    // bag there are only three to draw from, so at some counts he can't be drawn at all.
-    const minions=take(pool('minion').filter(id=>id!=='baron' || out+2<=pool('outsider').length), mn);
+    const minions=take(pool('minion'), mn);
     if(minions.includes('baron')){ out+=2; tf-=2; }
-    return new Set([...take(pool('townsfolk'),tf), ...take(pool('outsider'),out), ...minions, ...take(pool('demon'),dm)]);
+    // Only three Outsiders can go in the bag. When the Baron asks for a fourth (9, 12, 15 players)
+    // it's the Drunk, and the Drunk's place in the bag is one more Townsfolk, chosen at random.
+    const extra=Math.max(0, out-pool('outsider').length);
+    const tfs=take(pool('townsfolk'), tf+extra);
+    return {sel:new Set([...tfs, ...take(pool('outsider'),out-extra), ...minions, ...take(pool('demon'),dm)]),
+            drunkAs: extra ? tfs[Math.floor(Math.random()*tfs.length)] : null};
   }
   const stagger=(ids,step=70)=>Object.fromEntries([...ids].sort((a,b)=>rank(a)-rank(b)).map((id,i)=>[id, i*step]));
   function shuffle(){
     if(busy) return;
-    const next=randomBag();
-    if(reduce || !sel.size){ sel=next; place(stagger(next)); return; }
+    const r=randomBag(), next=r.sel;
+    if(reduce || !sel.size){ sel=next; drunkAs=r.drunkAs; place(stagger(next)); return; }
     // Everything in the bag goes home first (quick ripple), then the new bag flies in one by one.
-    const was=[...sel]; busy=true; sel=new Set(); place(stagger(was,30)); tally();
-    setTimeout(()=>{ busy=false; sel=next; place(stagger(next)); }, 600+30*was.length);
+    const was=[...sel]; busy=true; sel=new Set(); drunkAs=null; place(stagger(was,30)); tally();
+    setTimeout(()=>{ busy=false; sel=next; drunkAs=r.drunkAs; place(stagger(next)); }, 600+30*was.length);
   }
   panel.addEventListener('click', e=>{
     if(busy) return;
     const t=e.target.closest('.token[data-cid], .bslot.empty'); if(!t) return;
     const id=t.dataset.cid||t.dataset.slot; if(id==='drunk') return;
-    sel.has(id)?sel.delete(id):sel.add(id); place();
+    if(sel.has(id)){ sel.delete(id); if(id===drunkAs) drunkAs=null; } else sel.add(id);
+    place();
   });
   panel.querySelector('#shuf2').onclick=shuffle;
-  panel.querySelector('#clear2').onclick=()=>{ if(busy) return; const was=[...sel]; sel=new Set(); place(stagger(was,30)); };
+  panel.querySelector('#clear2').onclick=()=>{ if(busy) return; const was=[...sel]; sel=new Set(); drunkAs=null; place(stagger(was,30)); };
   panel.querySelector('#cancel2').onclick=closeOverlay;
-  panel.querySelector('#deal2').onclick=async()=>{ closeOverlay(); bagLast=null; await stNew(seatSetup.slice(),[...sel]); };
+  panel.querySelector('#deal2').onclick=async()=>{ const d=(drunkAs&&sel.has(drunkAs))?drunkAs:null; closeOverlay(); bagLast=null; await stNew(seatSetup.slice(),[...sel],d); };
   place();
 }
-async function stNew(seatList, characters){
+async function stNew(seatList, characters, drunkAs){
   statusEl.textContent='dealing...'; logEl.innerHTML='';
-  const r=await fetch('/st/new',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({seats:seatList,characters})});
+  const r=await fetch('/st/new',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({seats:seatList,characters,drunk_as:drunkAs||null})});
   if(!r.ok){ const e=await r.json(); statusEl.textContent='error: '+(e.error||r.status); }
   else { statusEl.textContent=''; }
 }

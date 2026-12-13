@@ -84,7 +84,10 @@ You play the Storyteller, so nothing happens until you do it. A typical game:
    count needs. **Shuffle** (or `S`) sends the bag's tokens home and flies in a
    random legal setup. The Drunk is always greyed out because it never goes in
    the bag: to have one, put one extra Townsfolk in (one Outsider fewer), then
-   after the deal put *Is The Drunk* on the Townsfolk who will be it. Then click
+   after the deal put *Is The Drunk* on the Townsfolk who will be it. Shuffle
+   does this for you when the Baron needs a fourth Outsider (9, 12 and 15
+   players): one random Townsfolk in the bag is tagged **DRUNK**, and whoever is
+   dealt it becomes the Drunk, believing they are that Townsfolk. Then click
    **Deal & open grimoire**. Each seat's token now shows its true character.
 3. **Night 1.** Click a player's square to open your **private chat** with them.
    Tell each one what they learn ("You are the Empath. You learn 1.") and ask
