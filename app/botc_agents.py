@@ -465,6 +465,13 @@ def _seat_status(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
         ],
         "day_count": _day_count(game),
     }
+    if obs["on_the_block"] is None and obs["on_the_block_tally"]:
+        # After a tie nobody is up, but the tied count still has to be beaten (as the vote prompt
+        # says). Without this a seat deciding whether to nominate read an empty block as "the
+        # bare majority puts anyone up".
+        tied = obs["on_the_block_tally"]
+        ctx["block_empty_after_tie_at"] = tied
+        ctx["votes_to_put_someone_up"] = max(obs["execution_threshold"], tied + 1)
     if obs["my_night_info"]:   # headless games; in Storyteller games this arrives by chat and is in the log
         ctx["your_night_info"] = [
             {"night": e["night"], "kind": e["kind"], "payload": _payload_seats_out(e["payload"])}

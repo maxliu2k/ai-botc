@@ -1334,6 +1334,24 @@ def test_a_reconnecting_page_can_tell_its_game_and_place() -> None:
         botc_server.STATE.update(saved)
 
 
+def test_seat_status_shows_the_count_to_beat_after_a_tie() -> None:
+    """What a seat reads when deciding to nominate: after a tie the block is empty, but the
+    tied count is still the number to beat. Before the tie, and with someone up, no extra keys."""
+    from app import botc_agents
+
+    game = BotcGame(SEATS_10[:8])
+    assert "block_empty_after_tie_at" not in botc_agents._seat_status(game, 0)
+    game.st_record_nomination(0, 1, [2, 3, 4, 5], on_block=True)
+    status = botc_agents._seat_status(game, 0)
+    assert status["on_the_block"]["votes"] == 4 and "block_empty_after_tie_at" not in status
+    game.st_record_nomination(2, 3, [0, 4, 5, 6], on_block=False, clear_block=True)   # tie at 4
+    status = botc_agents._seat_status(game, 0)
+    assert status["on_the_block"] is None
+    assert status["block_empty_after_tie_at"] == 4 and status["votes_to_put_someone_up"] == 5
+    game.reset_for_new_day()
+    assert "block_empty_after_tie_at" not in botc_agents._seat_status(game, 0)
+
+
 if __name__ == "__main__":
     test_default_distribution_10()
     test_every_player_count_setup_is_legal()
