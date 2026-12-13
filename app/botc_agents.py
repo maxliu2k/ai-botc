@@ -620,10 +620,14 @@ class LLMDayAgent(botc.DayAgent):
             nominee_name = game.call_name(nominee) if isinstance(nominee, int) else "?"
             ctx = _seat_status(game, player_id)
             block = ctx["on_the_block"]
-            need = max(ctx["execution_threshold"], (block["votes"] + 1) if block else 0)
+            # After a tie the block is empty but the tied count still has to be beaten.
+            tied = 0 if block else game.state.on_the_block_tally
+            need = max(ctx["execution_threshold"], (block["votes"] + 1) if block else 0, tied + 1 if tied else 0)
             stakes = (f"{nominee_name} needs {need} hands to go on the block"
                       + (f", replacing {block['name']} ({block['votes']}); exactly {block['votes']} ties "
-                         f"and clears the block" if block else "") + ". ")
+                         f"and clears the block" if block else
+                         f"; the block is empty after a tie at {tied}, so {tied} is not enough" if tied else "")
+                      + ". ")
             # Hands go up one at a time, clockwise, so a seat sees the count it is joining.
             up = [game.call_name(s) for s in request.get("votes_so_far") or []]
             later = [game.call_name(s) for s in request.get("still_to_vote") or []]

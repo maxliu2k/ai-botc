@@ -1253,7 +1253,53 @@ def test_a_tied_vote_empties_the_block():
     game.st_record_nomination(2, 3, [0, 4, 5], on_block=False)               # fewer: stays up
     assert game.state.on_the_block == 1
     game.st_record_nomination(4, 5, [0, 1, 2, 3], on_block=False, clear_block=True)   # tie
-    assert game.state.on_the_block is None and game.state.on_the_block_tally == 0
+    # Nobody is up, but the tied 4 is still the count to beat, as in tally_vote.
+    assert game.state.on_the_block is None and game.state.on_the_block_tally == 4
+    rec = game.st_record_nomination(6, 7, [0, 1, 2, 3], on_block=False, clear_block=True)
+    assert rec["threshold"] == 5                         # majority is 4; it takes 5 after the tie
+    game.reset_for_new_day()
+    assert game.state.on_the_block_tally == 0
+
+
+def test_the_block_survives_a_page_reload() -> None:
+    """The board's block comes from the server's snapshot (the page used to hold it alone, so a
+    reload dropped it). An executed seat's block is spent; a dead seat put up is still up."""
+    from app import botc_server
+
+    game = BotcGame(SEATS_10[:8])
+    game.st_record_nomination(0, 1, [2, 3, 4, 5], on_block=True)
+    snap = botc_server._st_snapshot(game)
+    assert (snap["on_the_block"], snap["on_the_block_tally"]) == (1, 4)
+    game.st_record_nomination(2, 3, [0, 4, 5, 6], on_block=False, clear_block=True)   # tie
+    snap = botc_server._st_snapshot(game)
+    assert (snap["on_the_block"], snap["on_the_block_tally"]) == (None, 4)
+
+    game.st_set_alive(6, False)                          # a dead player can be nominated and put up
+    game.st_record_nomination(5, 6, [0, 1, 2, 3, 4], on_block=True)
+    assert botc_server._st_snapshot(game)["on_the_block"] == 6
+    game.st_set_alive(7, False); game.st_log_death(7, "day")
+    assert botc_server._st_snapshot(game)["on_the_block"] == 6   # someone else's death changes nothing
+    game.st_set_alive(6, True); game.st_set_alive(6, False); game.st_log_death(6, "execution")
+    snap = botc_server._st_snapshot(game)
+    assert (snap["on_the_block"], snap["on_the_block_tally"]) == (None, 0)   # executed: the skull went with them
+
+
+def test_vote_prompt_counts_a_tie_left_on_an_empty_block() -> None:
+    from app import botc_agents
+
+    game = BotcGame(SEATS_10[:8])
+    game.st_record_nomination(0, 1, [2, 3, 4, 5], on_block=True)
+    game.st_record_nomination(2, 3, [0, 4, 5, 6], on_block=False, clear_block=True)   # tie at 4
+    captured = {}
+
+    class Agent(botc_agents.LLMDayAgent):
+        async def _json(self, alias, system, user, schema, *, max_tokens):
+            captured["user"] = user
+            return {"vote": False, "statement": ""}
+
+    asyncio.run(Agent().act(game, 0, {"kind": "vote", "nominee": 5}))
+    assert "needs 5 hands to go on the block" in captured["user"]
+    assert "empty after a tie at 4" in captured["user"]
 
 if __name__ == "__main__":
     test_default_distribution_10()

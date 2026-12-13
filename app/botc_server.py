@@ -749,7 +749,23 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
         "in_play": game.characters_in_play(),
         "tokens": game.available_reminder_tokens(),
         "winner": st.winner, "win_reason": st.win_reason,
+        # The block used to live only in the page, so a reload or a reconnect quietly dropped it:
+        # the skull vanished and the next vote was judged against an empty block. The tally can
+        # outlive the seat: after a tie the block is empty but the count to beat stays.
+        **_shown_block(game),
     }
+
+
+def _shown_block(game: "botc.BotcGame") -> Dict[str, Any]:
+    """The block as the board shows it. Once the seat on it has been executed the skull has gone
+    with them (the engine keeps ``on_the_block`` set, it's how the death was logged as the
+    execution). A dead seat can still be nominated and put up, so death alone doesn't clear it."""
+    st = game.state
+    seat, tally = st.on_the_block, st.on_the_block_tally
+    if seat is not None and any(d.get("cause") == "execution" and d.get("player_id") == seat
+                                and d.get("day_number") == st.day_number for d in st.deaths_history):
+        seat, tally = None, 0
+    return {"on_the_block": seat, "on_the_block_tally": tally}
 
 
 def _emit_st(game: "botc.BotcGame") -> None:
@@ -1506,8 +1522,14 @@ async def st_abort() -> JSONResponse:
 async def ws(websocket: WebSocket) -> None:
     await websocket.accept()
     STATE["clients"].add(websocket)
-    # Replay the backlog so a reloaded/late spectator sees the whole game.
-    await websocket.send_json({"seq": -1, "kind": "backlog", "events": STATE["events"]})
+    # Replay the backlog so a reloaded/late spectator sees the whole game. It ends on a fresh
+    # snapshot of the grimoire, so the page lands on the board as it is now even when the history
+    # predates a field (an older save's st_state events carry no block).
+    events = STATE["events"]
+    game = STATE.get("game")
+    if game is not None and not STATE["running"] and events:
+        events = events + [{"seq": -1, "kind": "st_state", **_st_snapshot(game)}]
+    await websocket.send_json({"seq": -1, "kind": "backlog", "events": events})
     try:
         while True:
             await websocket.receive_text()  # ignore inbound; keep the socket open
@@ -3478,9 +3500,10 @@ function cancelPending(){ cancelNomHold(); if(nomPending!==null){ nomPending=nul
 // rather than blink out and back.
 // Does this vote put the nominee on the block? `need` is the hands it takes: a living majority,
 // or one more than whoever is already up. Matching that player's count is a tie, which empties
-// the block (nobody dies).
+// the block (nobody dies). The count outlives the tie: with the block empty after a tie at V
+// (bSeat null, bVotes V) a later nominee still needs V+1, and V again changes nothing.
 function voteVerdict(n, nominee, bSeat, bVotes){
-  const maj=majorityNeeded(), other=(bSeat!=null && bSeat!==nominee);
+  const maj=majorityNeeded(), other=(bVotes>0 && bSeat!==nominee);
   const need=other?Math.max(maj, bVotes+1):maj;
   return {need, qualifies:n>=need, tie:other && n>=maj && n===bVotes};
 }
@@ -3513,9 +3536,11 @@ function endNomination(newBlock, oldBlock, info){
     const pb=info.prevBlock, pv=info.prevVotes, v=voteVerdict(votes.size, nomination.nominee, pb, pv);
     const pName=pb!=null?callName(pb):'';
     const outcome = newBlock!=null ? `${dName} goes on the block.`
-      : info.tie ? `That ties ${pName}'s ${pv}, so nobody is on the block now.`
+      : info.tie ? (pb!=null ? `That ties ${pName}'s ${pv}, so nobody is on the block now.`
+                             : `That ties the earlier ${pv}, so the block stays empty.`)
       : v.qualifies ? `The Storyteller kept ${dName} off the block.`
       : (pb!=null && pb!==nomination.nominee) ? `${pName} stays on the block.`
+      : pv>0 ? `The block stays empty.`
       : `No one goes on the block.`;
     const line=`Votes on ${dName} (nominated by ${aName}): `
       +(who.length?`${who.join(', ')} raised ${who.length===1?'their hand':'hands'}`:'no hands went up')
@@ -3526,10 +3551,11 @@ function endNomination(newBlock, oldBlock, info){
   discNomResume();   // nomination resolved (Mark or Close) — the discussion takes the floor back
   nomsAfterNomination();     // ...or the nomination pass waits for "Next nomination"
   if(info.tie && info.prevBlock!=null){
-    // A tie empties the block. Take the old skull off once any flip-back has landed.
+    // A tie empties the block. Take the old skull off once any flip-back has landed. Only the
+    // seat goes: blockVotes stays as the count a later nominee has to beat.
     const was=info.prevBlock;
     setTimeout(()=>{ if(blockSeat!==was) return; pendingAnim={}; pendingAnim[was]={type:'blockout', blockOut:true};
-      clearBlock(); layoutCircle(); }, faced?FLIP_MS+SETTLE_PAD_MS+60:0);
+      blockSeat=null; layoutCircle(); }, faced?FLIP_MS+SETTLE_PAD_MS+60:0);
   }
   if(faced){ flipFaces('unface', votes, marks, newBlock, oldBlock); return; }  // the vote's flip-back carries the skulls
   // No vote was run, so there's no flip-back — drive a bare flip on the marked token(s) directly, so
@@ -3662,15 +3688,18 @@ function renderNomination(){
   // With nobody on the block you just need the living majority to go up — there is no tie to hit,
   // so only "to die" is real. Once someone IS up on V votes, matching V clears the block (nobody
   // dies) and beating it puts you up instead.
-  const thresh = (blockSeat==null)
-    ? `/ ${majorityNeeded()} to die`
-    : `/ ${blockVotes} tie &middot; ${blockVotes+1} die`;
+  // After a tie the block is empty but the tied count still has to be beaten.
+  const thresh = (blockSeat!=null)
+    ? `/ ${blockVotes} tie &middot; ${blockVotes+1} die`
+    : blockVotes>0
+    ? `/ ${Math.max(majorityNeeded(), blockVotes+1)} to die &middot; tied at ${blockVotes}`
+    : `/ ${majorityNeeded()} to die`;
   // One button at a time. Before the vote: Run (or Cancel a mistaken nomination). While it runs:
   // what is happening. Once counted: the single outcome the count allows.
   let btns;
   if(nominationCounted()){
     const vv=voteVerdict(nomination.votes.size, nomination.nominee, blockSeat, blockVotes);
-    const label=vv.qualifies ? 'Mark and Close' : vv.tie ? 'Remove Mark and Close' : 'Close';
+    const label=vv.qualifies ? 'Mark and Close' : (vv.tie && blockSeat!=null) ? 'Remove Mark and Close' : 'Close';
     btns=`<button class="nb${vv.qualifies?' mark':''}" data-nom="resolve">${label}</button>`;
   } else if(nomination.prelude || nomination.runPhase){
     btns=`<button class="nb run" disabled>${nomination.runPhase?'Counting…':nomination.spoken?'Voting…':'Speaking…'}</button>`;
@@ -5299,6 +5328,13 @@ function handle(evt){
         // it died this very tick, which carries its own blockOut).
         if(blockSeat!=null && !pendingAnim[blockSeat]) pendingAnim[blockSeat]={type:'blockout', blockOut:true};
         blockSeat=null; blockVotes=0; nomination=null; nomPending=null;
+      } else if(replaying && 'on_the_block' in evt){
+        // Reloading the page (Resume) or reconnecting replays the history into a blank board, and
+        // the block lived only here — so it came back empty, while the server and every seat's
+        // prompt still had someone on it. Take the server's word for it while replaying. Live,
+        // the page leads (it times the skull to the flips) and the server only follows.
+        // (The server already leaves out a block whose seat has been executed.)
+        blockSeat=(evt.on_the_block==null?null:+evt.on_the_block); blockVotes=evt.on_the_block_tally||0;
       }
       const flipped=Object.keys(pendingAnim).length>0;
       renderHub({phase:evt.phase,day:evt.day,night:evt.night}); layoutCircle(); renderRef();

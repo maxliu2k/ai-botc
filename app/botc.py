@@ -777,9 +777,14 @@ class BotcGame:
                              on_block: bool, clear_block: bool = False) -> Dict[str, Any]:
         """Record a nomination the ST ran: who nominated whom, the raised hands, and whether
         the ST put the nominee on the block (Mark) or not (Close). ``clear_block``: the vote
-        tied whoever was up, which empties the block (nobody dies)."""
+        tied whoever was up, which empties the block (nobody dies). The tally stays, as it does
+        in ``tally_vote``: a later nominee has to beat the tied count, not just reach a majority,
+        and ``threshold`` records that real need rather than the bare majority."""
         st = self.state
         self.player(nominator), self.player(nominee)          # validate both seats
+        need = self.execution_threshold()
+        if st.on_the_block_tally and st.on_the_block != nominee:
+            need = max(need, st.on_the_block_tally + 1)
         hands = sorted({int(v) for v in voters})
         for v in hands:   # a dead player's raised hand is their one ghost vote, gone for good
             if not self.player(v).alive:
@@ -787,14 +792,13 @@ class BotcGame:
         st.nominators_used.add(nominator)
         st.nominees_used.add(nominee)
         rec = {"day": st.day_number, "nominator": nominator, "nominee": nominee, "yes": len(hands),
-               "voters": hands, "threshold": self.execution_threshold(), "on_block": bool(on_block)}
+               "voters": hands, "threshold": need, "on_block": bool(on_block)}
         st.nominations_today.append(rec)
         if on_block:
             st.on_the_block = nominee
             st.on_the_block_tally = len(hands)
         elif clear_block:
-            st.on_the_block = None
-            st.on_the_block_tally = 0
+            st.on_the_block = None   # a tie: nobody dies, but the count to beat stays
         return rec
 
     # ---- Storyteller controls (human-driven grimoire editing) -------------
