@@ -391,9 +391,11 @@ def _seat_brief(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
     if me.team in botc.EVIL_TEAMS:
         ctx["evil_playbook"] = EVIL_PLAYBOOK
     if obs.get("known_evil"):
-        # Renumber to the 1-based board: these rows carry raw engine indices.
+        # Renumber to the 1-based board: these rows carry raw engine indices. Drop short_id: it's
+        # the full roster name ("Kimi K3.1 Pro"), and a seat must only ever read the one short
+        # name everything else calls that player, which is already under "name".
         ctx["known_evil"] = [
-            ({**e, "player_id": _seat_out(e["player_id"])}
+            ({**{k: v for k, v in e.items() if k != "short_id"}, "player_id": _seat_out(e["player_id"])}
              if isinstance(e, dict) and isinstance(e.get("player_id"), int) else e)
             for e in obs["known_evil"]
         ]
