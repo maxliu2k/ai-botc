@@ -25,7 +25,7 @@ import os
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 from pathlib import Path
 
@@ -743,7 +743,10 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
                      "alive": p.alive and p.player_id not in STATE["dawn_pending"],
                      "is_ghost": p.is_ghost or p.player_id in STATE["dawn_pending"],
                      "ghost_vote": p.ghost_vote_available, "alignment": p.alignment,
-                     "dies_at_dawn": p.player_id in STATE["dawn_pending"]}
+                     "dies_at_dawn": p.player_id in STATE["dawn_pending"],
+                     # How a dead seat died, so the page's log can tell an execution from a Slayer
+                     # shot (it used to call every day death an execution).
+                     "death": _death_cause(game, p.player_id) if not p.alive else None}
                     for p in st.players],
         "phase": st.current_phase, "day": st.day_number, "night": st.night_number,
         "in_play": game.characters_in_play(),
@@ -754,6 +757,15 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
         # outlive the seat: after a tie the block is empty but the count to beat stays.
         **_shown_block(game),
     }
+
+
+def _death_cause(game: "botc.BotcGame", seat: int) -> Optional[str]:
+    """The cause of the seat's latest recorded death ("execution", "day", "night"), or None if
+    nothing was logged (an older save, or a death set some other way)."""
+    for d in reversed(game.state.deaths_history):
+        if d.get("player_id") == seat:
+            return d.get("cause")
+    return None
 
 
 def _shown_block(game: "botc.BotcGame") -> Dict[str, Any]:
@@ -1648,6 +1660,10 @@ _INDEX_HTML = r"""<!doctype html>
   .nrow{ margin-bottom:7px; padding:2px 0 2px 10px; border-left:2px solid #4a141c; } .nrow .nn{ color:var(--ink); font:600 13px var(--serif); } .nrow.meta .nn{ color:#c9a2e0; } .nrow .nc{ color:var(--faint); font-size:12px; }
   .nrow .nic{ width:18px; height:18px; object-fit:contain; vertical-align:middle; margin-right:6px; }
   .nrow.off{ opacity:.34; filter:grayscale(1); border-left-color:#2c1013; } .nrow.off .nn{ text-decoration:line-through; text-decoration-color:rgba(154,125,104,.6); }
+  /* Who to wake: the seat(s) holding each character, right on its row. A row whose every holder
+     is dead dims (no strike-through: the character IS in play, there's just nobody to wake). */
+  .nrow .nwho{ color:var(--gold); font:12px var(--sans); margin-left:4px; } .nrow .nwho .gone{ color:var(--faint); }
+  .nrow.dead{ opacity:.45; border-left-color:#2c1013; } .nrow.dead .nn{ color:var(--faint); }
 
   #square{ position:absolute; inset:0; overflow:hidden; z-index:1; }   /* fills main → board centres on the viewport */
   /* ---- Ambient background: it's a clocktower, so the dial turns. Everything here is decorative,
@@ -3988,13 +4004,44 @@ function renderRef(which){
   if(which==='script'){ b.innerHTML=TEAMS.map(t=>{ const rows=refData.script.filter(r=>r.team===t); if(!rows.length)return'';
     return `<div class="teamhdr">${t} (${rows.length})</div>`+rows.map(r=>`<div class="role"><img class="ric" src="${ICON(r.id)}" onerror="this.style.display='none'"><span class="rn" style="color:${TCOL[t]}">${esc(r.name)}</span><div class="ra">${esc(r.ability)}</div></div>`).join(''); }).join('');
   } else { const rows=which==='first'?refData.first_night:refData.other_night; const ip=inPlayInfo();
+    const nSeats=Object.keys(seats).length;
     b.innerHTML=rows.map(r=>{
-      let off=false;
+      let off=false, dead=false, who='';
       if(ip){ if(r.kind==='character') off=!ip.ids.has(r.id);
-        else if(r.name==='Minion info') off=!ip.hasMinion;
-        else if(r.name==='Demon info') off=!ip.hasDemon; }
-      return `<div class="nrow ${r.kind}${off?' off':''}">`+(r.id?`<img class="nic" src="${ICON(r.id)}" onerror="this.style.display='none'">`:'')+`<span class="nn">${esc(r.name)}</span>`+(r.reminder?`<div class="nc">${esc(r.reminder)}</div>`:'')+`</div>`;
+        // Minion and Demon info only happen at 7 or more players (their own reminders say so).
+        else if(r.name==='Minion info') off=!ip.hasMinion || nSeats<7;
+        else if(r.name==='Demon info') off=!ip.hasDemon || nSeats<7; }
+      if(ip && r.kind==='character' && !off){
+        const h=nightHolders(r.id);
+        // Nobody left to wake: every holder died before tonight. A seat killed tonight (held for
+        // dawn) misses anything after the kill, except the Ravenkeeper, who wakes BECAUSE of it.
+        dead=h.length>0 && !h.some(x=>x.alive || (x.tonight && r.id==='ravenkeeper'));
+        who=h.map(x=>`<span class="${x.alive?'':'gone'}">${x.alive?'':'&#128128;'}${esc(x.label)}${x.drunk?' (Drunk)':''}</span>`).join(', ');
+      }
+      return `<div class="nrow ${r.kind}${off?' off':''}${dead?' dead':''}">`+(r.id?`<img class="nic" src="${ICON(r.id)}" onerror="this.style.display='none'">`:'')+`<span class="nn">${esc(r.name)}</span>`+(who?`<span class="nwho">&middot; ${who}</span>`:'')+(r.reminder?`<div class="nc">${esc(r.reminder)}</div>`:'')+`</div>`;
     }).join(''); }
+}
+// The seats the Storyteller wakes for a character: whoever holds it, or (a Drunk) believes they
+// do. `tonight` = killed this night and held for dawn (dead on the board, not yet to the seats).
+function nightHolders(cid){
+  return Object.keys(seats).map(Number).sort((a,b)=>a-b).filter(s=>{ const x=seats[s];
+      return x.character===cid || (x.believed===cid && x.character==='drunk'); })
+    .map(s=>{ const x=seats[s];
+      return {seat:s, label:callName(s), alive:x.alive!==false, tonight:!!x.dies_at_dawn,
+              drunk:x.character==='drunk' && x.believed===cid}; });
+}
+// The reference panel follows the clock: dusk opens tonight's wake order (the first-night sheet on
+// Night 1, the other-nights sheet after), dawn goes back to the script. Only on the change itself,
+// so a tab the Storyteller picks by hand stays put until the next dusk or dawn.
+function setRefTab(t){
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active', x.dataset.t===t));
+  renderRef(t);
+}
+function followPhase(prev, st){
+  if(!st || !st.phase) return;
+  const wasNight=/NIGHT/.test((prev&&prev.phase)||''), isNight=/NIGHT/.test(st.phase);
+  if(isNight && (!wasNight || (prev&&prev.night)!==st.night)) setRefTab(st.night>1 ? 'other' : 'first');
+  else if(!isNight && wasNight) setRefTab('script');
 }
 
 /* overlays */
@@ -5332,18 +5379,24 @@ function handle(evt){
         // (that would clobber the deal spin still playing from the setup render).
         (evt.players||[]).forEach(p=>{ seats[p.seat]=Object.assign(seats[p.seat]||{},{name:p.name,character:tc[p.seat],believed:bel[p.seat]||tc[p.seat],alive:p.alive,is_ghost:p.is_ghost,ghost_vote:p.ghost_vote,alignment:p.alignment}); });
         reminderTokens=g.reminder_tokens||[]; bluffs=g.demon_bluffs||[]; redHerring=g.red_herring_seat; tokensAvail=evt.tokens||[]; dealt=true;
-        dealFlag=false; renderHub({phase:evt.phase,day:evt.day,night:evt.night}); renderRef(); renderDayFlow(); break;
+        dealFlag=false; const prevPh=lastPhase; renderHub({phase:evt.phase,day:evt.day,night:evt.night}); followPhase(prevPh, lastPhase); renderRef(); renderDayFlow(); break;
       }
       // Detect what changed for per-token animations, comparing before overwriting.
       (evt.players||[]).forEach(p=>{ const prev=seats[p.seat]||{}, nc=tc[p.seat], na=p.alignment;
         if(prev.alive===true && p.alive===false){ pendingAnim[p.seat]={type:'kill'};                       // died: flip + grey background reveals mid-flip
           // A night click is only held for dawn (and can be undone), so it isn't logged here:
           // the "Dawn: … died in the night." line announces it once it's real.
-          if(!p.dies_at_dawn) add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> was executed.`);
+          // Only an execution is called one: a day death off the block (a Slayer shot) says "died".
+          // The server names the cause; an older save without it keeps the old wording.
+          if(!p.dies_at_dawn) add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> `
+            +(p.death==='day' ? 'died.' : p.death==='night' ? 'died in the night.' : 'was executed.'));
           if(p.seat===blockSeat){ pendingAnim[p.seat].blockOut=true; blockSeat=null; blockVotes=0; } }     // ...and if they were marked, the skull leaves on that same flip
         else if(prev.dies_at_dawn && !p.dies_at_dawn && p.alive===false)                                  // a held night death has landed at dawn
           add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> died in the night.`);
-        else if(prev.alive===false && p.alive===true) pendingAnim[p.seat]={type:'revive'};                // revived: flip + grey background vanishes mid-flip
+        else if(prev.alive===false && p.alive===true){ pendingAnim[p.seat]={type:'revive'};               // revived: flip + grey background vanishes mid-flip
+          // Usually undoing a misclick. Say so, or the log keeps a death that the server has dropped.
+          // (A held night death undone before dawn was never logged, so there's nothing to take back.)
+          if(!prev.dies_at_dawn) add('action', `&#8634; <b>${esc(aliasOf(p.name))}</b> is alive again.`); }
         else if(prev.character!=null && prev.alignment!=null && (prev.character!==nc || String(prev.alignment).toLowerCase()!==String(na||'').toLowerCase())){
           const pcid=prev.believed||prev.character, pa=(prev.alignment||'').toLowerCase(), psuf=pa==='evil'?'e':(pa==='good'?'g':null);
           // Carry the whole old face — id, alignment suffix and alive state — not just its art URL.
@@ -5372,8 +5425,8 @@ function handle(evt){
         // (The server already leaves out a block whose seat has been executed.)
         blockSeat=(evt.on_the_block==null?null:+evt.on_the_block); blockVotes=evt.on_the_block_tally||0;
       }
-      const flipped=Object.keys(pendingAnim).length>0;
-      renderHub({phase:evt.phase,day:evt.day,night:evt.night}); layoutCircle(); renderRef();
+      const flipped=Object.keys(pendingAnim).length>0, prevPh=lastPhase;
+      renderHub({phase:evt.phase,day:evt.day,night:evt.night}); followPhase(prevPh, lastPhase); layoutCircle(); renderRef();
       // After a flip finishes, re-render once so the token settles to its clean static state
       // (removes the one-shot anim class; text/border rest at their final values).
       if(flipped){ clearTimeout(settleT); settleT=setTimeout(()=>layoutCircle(), FLIP_MS+SETTLE_PAD_MS); }
@@ -5421,7 +5474,7 @@ function handle(evt){
   }
 }
 
-document.querySelectorAll('.tab').forEach(tb=>tb.onclick=()=>{ document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active')); tb.classList.add('active'); renderRef(tb.dataset.t); });
+document.querySelectorAll('.tab').forEach(tb=>tb.onclick=()=>setRefTab(tb.dataset.t));
 async function loadRef(){ try{ refData=await(await fetch('/script')).json(); renderRef('script'); }catch(e){ $('#refbody').innerHTML='<span class="muted">reference unavailable</span>'; } layoutCircle(); }
 function connect(){ const proto=location.protocol==='https:'?'wss':'ws'; const sock=new WebSocket(`${proto}://${location.host}/ws`); sock.onmessage=m=>handle(JSON.parse(m.data)); sock.onclose=()=>setTimeout(connect,1500); }
 window.addEventListener('resize',layoutCircle);

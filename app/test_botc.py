@@ -1334,6 +1334,37 @@ def test_a_reconnecting_page_can_tell_its_game_and_place() -> None:
         botc_server.STATE.update(saved)
 
 
+def test_the_board_says_how_a_seat_died() -> None:
+    """The page's log called every day death an execution, so a Slayer shot read "was executed".
+    The snapshot now carries each dead seat's cause, through the real /st/op kill toggle."""
+    from app import botc_server
+    from app.botc import PHASE_DAY_DISCUSSION
+
+    class _Req:
+        def __init__(self, body): self._body = body
+        async def json(self): return self._body
+
+    game = BotcGame(SEATS_10[:8])
+    game.st_set_phase(PHASE_DAY_DISCUSSION, day=1)
+    saved = {k: botc_server.STATE.get(k) for k in ("game", "events", "dawn_pending")}
+    persist, archive = botc_server._persist, botc_server._archive
+    botc_server._persist = botc_server._archive = lambda *a, **k: None   # never write a real save
+    try:
+        botc_server.STATE.update(game=game, events=[], dawn_pending=set())
+        op = lambda **b: asyncio.run(botc_server.st_op(_Req(b)))
+        game.st_record_nomination(0, 1, [2, 3, 4, 5], on_block=True)
+        op(op="toggle_alive", seat=6)                 # a Slayer shot: dead, but not the block
+        op(op="toggle_alive", seat=1)                 # the seat on the block: the execution
+        players = {p["seat"]: p for p in botc_server._st_snapshot(game)["players"]}
+        assert (players[6]["death"], players[1]["death"], players[0]["death"]) == ("day", "execution", None)
+        op(op="toggle_alive", seat=6)                 # revived (a misclick): no cause left over
+        assert botc_server._st_snapshot(game)["players"][6]["death"] is None
+        assert botc_server.STATE["events"][-1]["players"][1]["death"] == "execution"   # and it's what the page got
+    finally:
+        botc_server._persist, botc_server._archive = persist, archive
+        botc_server.STATE.update(saved)
+
+
 def test_seat_status_shows_the_count_to_beat_after_a_tie() -> None:
     """What a seat reads when deciding to nominate: after a tie the block is empty, but the
     tied count is still the number to beat. Before the tie, and with someone up, no extra keys."""
