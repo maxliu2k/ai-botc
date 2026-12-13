@@ -1301,6 +1301,39 @@ def test_vote_prompt_counts_a_tie_left_on_an_empty_block() -> None:
     assert "needs 5 hands to go on the block" in captured["user"]
     assert "empty after a tie at 4" in captured["user"]
 
+def test_a_reconnecting_page_can_tell_its_game_and_place() -> None:
+    """A dropped socket reconnects and gets the backlog again. The page used to run all of it a
+    second time, so every log line showed twice and the tokens were re-dealt. It now runs only
+    what it missed, which needs the backlog to name its deal (the setup event names it too) and
+    each persistent event to sit at the index of its seq."""
+    from app import botc_server
+
+    saved = {k: botc_server.STATE.get(k) for k in ("game", "events", "started_at", "chats", "disc",
+                                                   "dawn_pending", "running", "clients")}
+    persist, archive = botc_server._persist, botc_server._archive
+    botc_server._persist = botc_server._archive = lambda *a, **k: None   # never touch a real save
+
+    class Req:
+        async def json(self):
+            return {"seats": SEATS_10[:5], "characters": ["chef", "empath", "monk", "spy", "imp"]}
+    try:
+        botc_server.STATE.update(running=False, clients=set())
+        asyncio.run(botc_server.st_new(Req()))
+        events = botc_server.STATE["events"]
+        deal = botc_server.STATE["started_at"]
+        assert events[0]["kind"] == "setup" and events[0]["game"] == deal
+        botc_server.emit("public", text="Day 1 begins.")
+        msg = botc_server._backlog_message()
+        assert msg["kind"] == "backlog" and msg["game"] == deal
+        persistent = [e for e in msg["events"] if e["seq"] >= 0]
+        assert [e["seq"] for e in persistent] == list(range(len(persistent)))
+        assert msg["events"][-1]["kind"] == "st_state" and msg["events"][-1]["seq"] == -1
+        assert msg["events"] is not events and len(events) == len(persistent)   # snapshot not stored
+    finally:
+        botc_server._persist, botc_server._archive = persist, archive
+        botc_server.STATE.update(saved)
+
+
 if __name__ == "__main__":
     test_default_distribution_10()
     test_every_player_count_setup_is_legal()
