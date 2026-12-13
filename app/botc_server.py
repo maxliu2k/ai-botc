@@ -25,7 +25,7 @@ import os
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 from pathlib import Path
 
@@ -743,7 +743,10 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
                      "alive": p.alive and p.player_id not in STATE["dawn_pending"],
                      "is_ghost": p.is_ghost or p.player_id in STATE["dawn_pending"],
                      "ghost_vote": p.ghost_vote_available, "alignment": p.alignment,
-                     "dies_at_dawn": p.player_id in STATE["dawn_pending"]}
+                     "dies_at_dawn": p.player_id in STATE["dawn_pending"],
+                     # How a dead seat died, so the page's log can tell an execution from a Slayer
+                     # shot (it used to call every day death an execution).
+                     "death": _death_cause(game, p.player_id) if not p.alive else None}
                     for p in st.players],
         "phase": st.current_phase, "day": st.day_number, "night": st.night_number,
         "in_play": game.characters_in_play(),
@@ -754,6 +757,15 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
         # outlive the seat: after a tie the block is empty but the count to beat stays.
         **_shown_block(game),
     }
+
+
+def _death_cause(game: "botc.BotcGame", seat: int) -> Optional[str]:
+    """The cause of the seat's latest recorded death ("execution", "day", "night"), or None if
+    nothing was logged (an older save, or a death set some other way)."""
+    for d in reversed(game.state.deaths_history):
+        if d.get("player_id") == seat:
+            return d.get("cause")
+    return None
 
 
 def _shown_block(game: "botc.BotcGame") -> Dict[str, Any]:
@@ -5338,11 +5350,17 @@ function handle(evt){
         if(prev.alive===true && p.alive===false){ pendingAnim[p.seat]={type:'kill'};                       // died: flip + grey background reveals mid-flip
           // A night click is only held for dawn (and can be undone), so it isn't logged here:
           // the "Dawn: … died in the night." line announces it once it's real.
-          if(!p.dies_at_dawn) add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> was executed.`);
+          // Only an execution is called one: a day death off the block (a Slayer shot) says "died".
+          // The server names the cause; an older save without it keeps the old wording.
+          if(!p.dies_at_dawn) add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> `
+            +(p.death==='day' ? 'died.' : p.death==='night' ? 'died in the night.' : 'was executed.'));
           if(p.seat===blockSeat){ pendingAnim[p.seat].blockOut=true; blockSeat=null; blockVotes=0; } }     // ...and if they were marked, the skull leaves on that same flip
         else if(prev.dies_at_dawn && !p.dies_at_dawn && p.alive===false)                                  // a held night death has landed at dawn
           add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> died in the night.`);
-        else if(prev.alive===false && p.alive===true) pendingAnim[p.seat]={type:'revive'};                // revived: flip + grey background vanishes mid-flip
+        else if(prev.alive===false && p.alive===true){ pendingAnim[p.seat]={type:'revive'};               // revived: flip + grey background vanishes mid-flip
+          // Usually undoing a misclick. Say so, or the log keeps a death that the server has dropped.
+          // (A held night death undone before dawn was never logged, so there's nothing to take back.)
+          if(!prev.dies_at_dawn) add('action', `&#8634; <b>${esc(aliasOf(p.name))}</b> is alive again.`); }
         else if(prev.character!=null && prev.alignment!=null && (prev.character!==nc || String(prev.alignment).toLowerCase()!==String(na||'').toLowerCase())){
           const pcid=prev.believed||prev.character, pa=(prev.alignment||'').toLowerCase(), psuf=pa==='evil'?'e':(pa==='good'?'g':null);
           // Carry the whole old face — id, alignment suffix and alive state — not just its art URL.
