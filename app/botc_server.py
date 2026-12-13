@@ -804,7 +804,8 @@ async def st_new(req: Request) -> JSONResponse:
     emit_transient("cost", **_cost_totals())
     STATE["dawn_pending"] = set()  # no carried-over night deaths from a prior game
     emit("setup", summary=botc.public_summary(game), grimoire=game.grimoire_view(),
-         seats=[{"seat": p.player_id, "name": p.name} for p in game.state.players])
+         seats=[{"seat": p.player_id, "name": p.name} for p in game.state.players],
+         game=STATE["started_at"])   # the page's reconnect check: is the server still on this deal?
     _emit_st(game)
     return JSONResponse({"ok": True})
 
@@ -1518,18 +1519,24 @@ async def st_abort() -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-@app.websocket("/ws")
-async def ws(websocket: WebSocket) -> None:
-    await websocket.accept()
-    STATE["clients"].add(websocket)
-    # Replay the backlog so a reloaded/late spectator sees the whole game. It ends on a fresh
-    # snapshot of the grimoire, so the page lands on the board as it is now even when the history
-    # predates a field (an older save's st_state events carry no block).
+def _backlog_message() -> Dict[str, Any]:
+    """What a page gets when its socket (re)connects: the whole history, so a reloaded or late
+    page sees the whole game. It ends on a fresh snapshot of the grimoire, so the page lands on
+    the board as it is now even when the history predates a field (an older save's st_state
+    events carry no block). ``game`` names the deal the history belongs to: a page that is
+    reconnecting to the same game runs only the events it missed instead of all of them again."""
     events = STATE["events"]
     game = STATE.get("game")
     if game is not None and not STATE["running"] and events:
         events = events + [{"seq": -1, "kind": "st_state", **_st_snapshot(game)}]
-    await websocket.send_json({"seq": -1, "kind": "backlog", "events": events})
+    return {"seq": -1, "kind": "backlog", "game": STATE.get("started_at"), "events": events}
+
+
+@app.websocket("/ws")
+async def ws(websocket: WebSocket) -> None:
+    await websocket.accept()
+    STATE["clients"].add(websocket)
+    await websocket.send_json(_backlog_message())
     try:
         while True:
             await websocket.receive_text()  # ignore inbound; keep the socket open
@@ -4846,6 +4853,7 @@ function resetGame(){
   fireworksStop(); const _fc=$('#firecanvas'); if(_fc) _fc.classList.remove('on');
   nomination=null; nomPending=null; blockSeat=null; blockVotes=0; revealed.clear();
   talkThreads={}; talkOrder=[]; talkTurnLines=new Set(); Object.keys(postgameComments).forEach(k=>delete postgameComments[k]); clearTimeout(clearT);
+  streamGame=null; lastSeq=-1; lastSig=null;   // the board no longer follows any history
 }
 function newGame(){ resetGame(); logEl.innerHTML=''; startGame(); }
 $('#hdrctl').addEventListener('click',e=>{ const b=e.target.closest('[data-hc]'); if(!b) return;
@@ -5258,16 +5266,44 @@ circleEl.addEventListener('mouseleave', cancelNomHold);
   // left panel — the ST's collapse state is theirs to control.)
 })();
 
+// Where this page is in the server's history: the deal it belongs to (the server's started_at)
+// and the last persistent event it ran (seq, and the event itself as JSON). A reconnect to the
+// same game runs only what came after; anything else replays from the top.
+let streamGame=null, lastSeq=-1, lastSig=null;
 function handle(evt){
+  if(evt.kind!=='backlog' && pendingResume && !startedThisSession && !dealt){
+    // Still on "Resume game": the server's game is going on without this page (a whisper or
+    // a discussion turn that was in flight at the reload). Keep its events for the Resume
+    // replay instead of drawing them on the setup screen, where Resume would then lose them.
+    if(evt.kind==='setup'){ pendingResume=null; startedThisSession=true; }   // a new deal (another tab) replaces it
+    else if(evt.kind==='aborted'){ pendingResume=null; }
+    else if(evt.seq>=0){ pendingResume.push(evt); return; }
+  }
+  if(evt.seq>=0){
+    // The same event twice (live, and in a backlog sent as it went out) would draw it twice.
+    if(!replaying && evt.seq<=lastSeq && evt.kind!=='setup') return;
+    lastSeq=evt.seq; lastSig=JSON.stringify(evt);
+  }
   switch(evt.kind){
     case 'backlog': {
       // On a FRESH open, don't auto-resume a game the server is still holding from before —
-      // offer it as "Resume" and show the setup screen instead. On a reconnect mid-session
-      // (startedThisSession), replay normally so the board re-syncs seamlessly.
+      // offer it as "Resume" and show the setup screen instead.
       const events=evt.events||[];
-      if(!startedThisSession && events.some(e=>e.kind==='setup')){ pendingResume=events; renderHdrCtl(); break; }
-      replaying=true; try{ events.forEach(handle); }finally{ replaying=false; } break; }
-    case 'setup': { grimoire=evt.grimoire; const tc=(grimoire&&grimoire.true_characters)||{}, bel=(grimoire&&grimoire.believed_characters)||{};
+      if(!startedThisSession && events.some(e=>e.kind==='setup')){ pendingResume=events; streamGame=evt.game||null; renderHdrCtl(); break; }
+      // A reconnect mid-session (server restart, network blip): if the server is still on the
+      // game this board shows, run only the events the page missed (plus the closing snapshot).
+      // Replaying all of it used to append every log line a second time and re-deal the tokens.
+      const same=lastSeq>=0 && streamGame!=null && evt.game===streamGame
+        && events[lastSeq] && JSON.stringify(events[lastSeq])===lastSig;
+      let todo=events;
+      if(same) todo=events.filter(e=>!(e.seq>=0) || e.seq>lastSeq);
+      else if(events.some(e=>e.kind==='setup')){ logEl.innerHTML=''; talkTurnLines=new Set(); }   // a different game: start the log over
+      streamGame=evt.game||null;
+      if(!events.some(e=>e.seq>=0)){ lastSeq=-1; lastSig=null; }
+      replaying=true; try{ todo.forEach(handle); }finally{ replaying=false; } break; }
+    case 'setup': { grimoire=evt.grimoire; if(evt.game) streamGame=evt.game;
+      if(!replaying) startedThisSession=true;   // dealt live (here, or the bag builder): this page follows the game now
+      const tc=(grimoire&&grimoire.true_characters)||{}, bel=(grimoire&&grimoire.believed_characters)||{};
       const wasDealt=dealt;
       seats={}; (evt.seats||[]).forEach(s=>seats[s.seat]={name:s.name,character:tc[s.seat],believed:bel[s.seat]||tc[s.seat],alive:true,is_ghost:false,ghost_vote:true,alignment:(['minion','demon'].includes(teamOf(tc[s.seat]))?'evil':'good')});
       seatLogText='';
