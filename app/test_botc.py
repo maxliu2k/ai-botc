@@ -1438,6 +1438,57 @@ def test_the_phase_waits_for_running_ai_turns() -> None:
         botc_server.STATE.update(saved)
 
 
+def test_the_storyteller_says_how_a_seat_died() -> None:
+    """Marking a seat dead asks how. The Virgin's nominator is an execution (the Undertaker sees
+    it); a Slayer shot is a day death; both are public, so the seats are told. What killed
+    someone at night is held to dawn with the death, and the seats aren't told."""
+    from app import botc_server, botc_agents
+    from app.botc import PHASE_DAY_DISCUSSION
+
+    class _Req:
+        def __init__(self, body): self._body = body
+        async def json(self): return self._body
+
+    saved = {k: botc_server.STATE.get(k) for k in ("game", "events", "dawn_pending", "dawn_by", "ai_busy")}
+    persist, archive = botc_server._persist, botc_server._archive
+    botc_server._persist = botc_server._archive = lambda *a, **k: None   # never write a real save
+    try:
+        game = BotcGame(SEATS_10[:8])
+        game.st_set_phase(PHASE_DAY_DISCUSSION, day=1)
+        botc_server.STATE.update(game=game, events=[], dawn_pending=set(), dawn_by={}, ai_busy=False)
+        op = lambda **b: asyncio.run(botc_server.st_op(_Req(b)))
+        op(op="toggle_alive", seat=1, by="virgin")
+        op(op="toggle_alive", seat=2, by="slayer")
+        deaths = {d["player_id"]: d for d in game.state.deaths_history}
+        assert (deaths[1]["cause"], deaths[1]["by"]) == ("execution", "virgin")
+        assert (deaths[2]["cause"], deaths[2]["by"]) == ("day", "slayer")
+        assert [e["player_id"] for e in game.state.executions_history] == [1]
+        players = {p["seat"]: p for p in botc_server._st_snapshot(game)["players"]}
+        assert (players[1]["death_by"], players[2]["death_by"]) == ("virgin", "slayer")
+        hows = {d["seat"]: d.get("how") for d in botc_agents._seat_status(game, 0)["deaths"]}
+        assert hows == {2: "executed for nominating the Virgin", 3: "shot by the Slayer"}
+
+        op(op="toggle_phase")                          # night falls
+        op(op="toggle_alive", seat=3, by="demon")      # held until dawn
+        assert botc_server.STATE["dawn_by"] == {3: "demon"}
+        op(op="toggle_alive", seat=3)                  # undo the held kill...
+        assert 3 not in botc_server.STATE["dawn_by"]
+        op(op="toggle_alive", seat=3, by="demon")      # ...and redo it
+        # The dawn's final words would call a model: stand them in with a no-op.
+        botc_server._run_dawn_words, real = (lambda *a, **k: asyncio.sleep(0)), botc_server._run_dawn_words
+        try:
+            op(op="toggle_phase")                      # dawn: the death lands with its cause
+        finally:
+            botc_server._run_dawn_words = real
+        d = game.state.deaths_history[-1]
+        assert (d["player_id"], d["cause"], d["by"]) == (3, "night", "demon")
+        assert all("how" not in x for x in botc_agents._seat_status(game, 0)["deaths"] if x["seat"] == 4)
+        assert botc_server.STATE["dawn_by"] == {}
+    finally:
+        botc_server._persist, botc_server._archive = persist, archive
+        botc_server.STATE.update(saved)
+
+
 if __name__ == "__main__":
     test_default_distribution_10()
     test_every_player_count_setup_is_legal()

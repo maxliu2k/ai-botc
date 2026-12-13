@@ -330,6 +330,7 @@ STATE: Dict[str, Any] = {
     "ai_cancel": False,    # the ST asked to stop the running phase
     "ai_task": None,       # the phase's asyncio task
     "dawn_pending": set(), # seats killed this past night, awaiting their dawn final words
+    "dawn_by": {},         # seat -> what the ST said killed them tonight ("demon" / "other")
 }
 
 
@@ -440,6 +441,7 @@ def _save_blob(game: "botc.BotcGame") -> Dict[str, Any]:
         "game": game.to_snapshot(),
         "chats": STATE.get("chats", {}),
         "dawn_pending": sorted(STATE.get("dawn_pending", set())),
+        "dawn_by": {str(k): v for k, v in (STATE.get("dawn_by") or {}).items()},
         # This game's spend, so a server restart doesn't zero the cost panel.
         "usage": {"text": avalon.usage_snapshot(), "tts": _TTS_USAGE, "calls": avalon.CALLS},
     }
@@ -517,6 +519,7 @@ def _restore_from_disk() -> None:
         STATE["events"] = list(snap.get("events", []))
         STATE["chats"] = {int(k): v for k, v in (snap.get("chats") or {}).items()}
         STATE["dawn_pending"] = {int(s) for s in snap.get("dawn_pending") or []}
+        STATE["dawn_by"] = {int(k): v for k, v in (snap.get("dawn_by") or {}).items()}
         STATE["started_at"] = snap.get("started_at")
         usage = snap.get("usage") or {}
         avalon.USAGE.clear(); avalon.USAGE.update({k: dict(v) for k, v in (usage.get("text") or {}).items()})
@@ -746,7 +749,8 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
                      "dies_at_dawn": p.player_id in STATE["dawn_pending"],
                      # How a dead seat died, so the page's log can tell an execution from a Slayer
                      # shot (it used to call every day death an execution).
-                     "death": _death_cause(game, p.player_id) if not p.alive else None}
+                     "death": _death_cause(game, p.player_id) if not p.alive else None,
+                     "death_by": _death_by(game, p.player_id) if not p.alive else None}
                     for p in st.players],
         "phase": st.current_phase, "day": st.day_number, "night": st.night_number,
         "in_play": game.characters_in_play(),
@@ -762,9 +766,20 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
 def _death_cause(game: "botc.BotcGame", seat: int) -> Optional[str]:
     """The cause of the seat's latest recorded death ("execution", "day", "night"), or None if
     nothing was logged (an older save, or a death set some other way)."""
+    d = _death_rec(game, seat)
+    return d.get("cause") if d else None
+
+
+def _death_by(game: "botc.BotcGame", seat: int) -> Optional[str]:
+    """What the ST said killed the seat ("virgin", "slayer", "demon", "other"), if they said."""
+    d = _death_rec(game, seat)
+    return d.get("by") if d else None
+
+
+def _death_rec(game: "botc.BotcGame", seat: int) -> Optional[Dict[str, Any]]:
     for d in reversed(game.state.deaths_history):
         if d.get("player_id") == seat:
-            return d.get("cause")
+            return d
     return None
 
 
@@ -815,6 +830,7 @@ async def st_new(req: Request) -> JSONResponse:
     avalon.usage_reset(); _TTS_USAGE.clear()   # each game bills its own spend
     emit_transient("cost", **_cost_totals())
     STATE["dawn_pending"] = set()  # no carried-over night deaths from a prior game
+    STATE["dawn_by"] = {}
     emit("setup", summary=botc.public_summary(game), grimoire=game.grimoire_view(),
          seats=[{"seat": p.player_id, "name": p.name} for p in game.state.players],
          game=STATE["started_at"])   # the page's reconnect check: is the server still on this deal?
@@ -856,22 +872,31 @@ async def st_op(req: Request) -> JSONResponse:
             game.st_set_character(int(body["seat"]), body["cid"], believed=body.get("believed"))
         elif op == "toggle_alive":
             s = int(body["seat"]); was_alive = game.player(s).alive
+            by = body.get("by")   # how the ST says they died (see below); optional
             pending = STATE["dawn_pending"]
             if "NIGHT" in game.state.current_phase and (was_alive or s in pending):
                 # A night death is held until dawn. The seats keep seeing this player alive (in
                 # every prompt, and so in anything they say) until the day starts, so a misclick
                 # while giving out night info never reaches them. Clicking again undoes it.
                 pending.symmetric_difference_update({s})
+                if s in pending:
+                    STATE.setdefault("dawn_by", {})[s] = by if by in ("demon", "other") else None
+                else:
+                    STATE.setdefault("dawn_by", {}).pop(s, None)
                 _emit_st(game)
                 return JSONResponse({"ok": True})
             game.st_set_alive(s, not was_alive)
-            # Record it so the seats know who died, when and how. A day
-            # death of the seat on the block is the execution; any other day death (Slayer,
-            # Virgin, ...) is logged plainly. Reviving undoes the record (usually a misclick).
+            # Record it so the seats know who died, when and how. The page asks the ST how
+            # ("by"): executed and the Virgin's nominator are executions, a Slayer shot or anything
+            # else is a day death. Without a "by" (an older page) the seat on the block is the
+            # execution. Reviving undoes the record (usually a misclick).
             if was_alive:
-                night = "NIGHT" in game.state.current_phase
-                game.st_log_death(s, "night" if night else
-                                  ("execution" if game.state.on_the_block == s else "day"))
+                if by in ("execution", "virgin"):
+                    game.st_log_death(s, "execution", by="virgin" if by == "virgin" else None)
+                elif by in ("slayer", "other"):
+                    game.st_log_death(s, "day", by=by)
+                else:
+                    game.st_log_death(s, "execution" if game.state.on_the_block == s else "day")
             else:
                 game.st_unlog_death(s)
         elif op == "toggle_ghost":
@@ -904,13 +929,14 @@ async def st_op(req: Request) -> JSONResponse:
                 for s in sorted(STATE["dawn_pending"]):   # the night's deaths land now, logged to the night
                     if game.player(s).alive:
                         game.st_set_alive(s, False)
-                        game.st_log_death(s, "night")
+                        game.st_log_death(s, "night", by=(STATE.get("dawn_by") or {}).get(s))
                 game.st_set_phase(botc.PHASE_DAY_DISCUSSION, day=stt.day_number + 1)
                 game.reset_for_new_day()   # fresh nominators/nominees/block for the AI to reason over
                 # Dawn: everyone who died in the night gives their final public words, before
                 # any talks or discussion.  Auto-launched like the day→night consolidation below.
                 dawn_seats = sorted(s for s in STATE["dawn_pending"] if not game.player(s).alive)
                 STATE["dawn_pending"] = set()
+                STATE["dawn_by"] = {}
                 game.feed("Dawn: " + (" and ".join(game.call_name(s) for s in dawn_seats) + " died in the night."
                                       if dawn_seats else "nobody died in the night."))
                 if dawn_seats and not STATE.get("ai_busy") and STATE.get("game") is not None:
@@ -2317,6 +2343,7 @@ _INDEX_HTML = r"""<!doctype html>
   .bagtray.needsdrunk::after{ content:'Needs a Drunk'; position:absolute; top:-9px; right:12px; background:#3a1a0a; color:var(--gold); border:1px solid var(--gold-dim); border-radius:8px; padding:1px 8px; font:700 10px var(--sans); letter-spacing:.5px; }
   .bagfoot{ margin-top:12px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; } .bagfoot .bagstate{ margin-left:8px; }
   .btn:disabled{ opacity:.45; cursor:default; }
+  .panel.deathpanel{ width:380px; } .deathopts{ display:flex; flex-direction:column; gap:7px; margin-top:12px; } .deathopts .btn{ text-align:left; }
   .presets{ display:flex; flex-wrap:wrap; gap:6px; flex:1; align-items:center; }
   .preset{ border:1px solid #6a2a30; background:#2a0c10; color:#ffe9d6; border-radius:14px; padding:3px 10px; cursor:pointer; font:13px var(--serif); white-space:nowrap; }
   .preset:hover{ border-color:var(--gold); } .preset.on{ border-color:var(--gold); background:#4a1a14; color:var(--gold); }
@@ -4568,6 +4595,28 @@ async function dayFlowAction(a){
 }
 dayflowEl.addEventListener('click',e=>{ const b=e.target.closest('[data-df]'); if(b) dayFlowAction(b.dataset.df); });
 
+// Marking a player dead asks how. The board used to guess: whoever was on the block was the
+// execution and any other day death a plain "died", so a Virgin's nominator (an execution by the
+// rules) or a Slayer shot couldn't be recorded as what it was. Executions matter beyond the log:
+// they end the day's story for the seats and are what the Undertaker learns about.
+function askDeathCause(s){
+  const night=/NIGHT/.test((lastPhase&&lastPhase.phase)||''), nm=esc(callName(s));
+  const inPlay=cid=>Object.values(seats).some(p=>p.character===cid || p.believed===cid);
+  const opts = night
+    ? [['demon','Killed by the Demon'], ['other','Died some other way']]
+    : [['execution', s===blockSeat ? `Executed (on the block with ${blockVotes})` : 'Executed'],
+       ...(inPlay('slayer') ? [['slayer','Shot by the Slayer']] : []),
+       ...(inPlay('virgin') ? [['virgin','Executed: nominated the Virgin']] : []),
+       ['other','Died some other way']];
+  overlay.innerHTML=`<div class="panel deathpanel"><h3>How did ${nm} die?</h3>`
+    +(night?`<p class="muted">The death is held until dawn; the seats don't hear what caused it.</p>`:'')
+    +`<div class="deathopts">`+opts.map(([k,l],i)=>`<button class="btn${i?' ghost':''}" data-by="${k}">${esc(l)}</button>`).join('')
+    +`</div><div style="margin-top:10px"><button class="btn ghost" id="dcCancel">Cancel</button></div></div>`;
+  overlay.classList.add('on');
+  overlay.querySelectorAll('[data-by]').forEach(b=>b.onclick=()=>{ closeOverlay(); op({op:'toggle_alive', seat:s, by:b.dataset.by}); });
+  $('#dcCancel').onclick=closeOverlay;
+  const first=overlay.querySelector('[data-by]'); if(first) first.focus();   // Enter takes the first (most likely) answer
+}
 function seatManager(){
   // Mid-game the seats are fixed. Done used to rebuild them from this list, which blanked the
   // dealt board on this page (the server still had the game; only a reload brought it back).
@@ -5165,7 +5214,9 @@ circleEl.addEventListener('click',e=>{
   const tokEl=e.target.closest('.token'); if(!tokEl || !dealt) return;
   if(nomination) return;   // during a nomination the hands are the seats' own: a click neither votes nor kills
   const r=tokEl.getBoundingClientRect();
-  if(e.clientY < r.top + r.height/2) op({op:'toggle_alive',seat:s});                                  // top: dead ↔ alive
+  if(e.clientY < r.top + r.height/2){                                                                   // top: dead ↔ alive
+    if(seats[s] && seats[s].alive) askDeathCause(s); else op({op:'toggle_alive',seat:s});               // a death asks how; a revive (or undoing a held night kill) doesn't
+  }
   else pickToken('Add reminder to '+aliasOf(seats[s]&&seats[s].name),                     // bottom: reminders
                  t=>{ flyReminder(s, t.token, t.character, t.kind);
                       op({op:'add_reminder',seat:s,token:t.token,character:t.character,kind:t.kind}); });
@@ -5240,7 +5291,7 @@ function endDayPrompt(){
   $('#edCancel').onclick=closeOverlay;
   $('#edSkip').onclick=async()=>{ closeOverlay(); await closeDayFlows(); op({op:'toggle_phase'}); };
   // The kill goes through first and plays its flip; night falls once it has landed.
-  $('#edExec').onclick=async()=>{ closeOverlay(); await closeDayFlows(); await op({op:'toggle_alive',seat:s});
+  $('#edExec').onclick=async()=>{ closeOverlay(); await closeDayFlows(); await op({op:'toggle_alive',seat:s,by:'execution'});
     setTimeout(()=>op({op:'toggle_phase'}), FLIP_MS+SETTLE_PAD_MS); };
 }
 function cancelPhaseHold(){ clearTimeout(nHoldT); nHolding=false; if(phaseHoldEl) phaseHoldEl.classList.remove('on'); }
@@ -5437,7 +5488,9 @@ function handle(evt){
           // Only an execution is called one: a day death off the block (a Slayer shot) says "died".
           // The server names the cause; an older save without it keeps the old wording.
           if(!p.dies_at_dawn) add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> `
-            +(p.death==='day' ? 'died.' : p.death==='night' ? 'died in the night.' : 'was executed.'));
+            +(p.death_by==='virgin' ? 'was executed for nominating the Virgin.'
+              : p.death_by==='slayer' ? 'was shot by the Slayer and died.'
+              : p.death==='day' ? 'died.' : p.death==='night' ? 'died in the night.' : 'was executed.'));
           if(p.seat===blockSeat){ pendingAnim[p.seat].blockOut=true; blockSeat=null; blockVotes=0; } }     // ...and if they were marked, the skull leaves on that same flip
         else if(prev.dies_at_dawn && !p.dies_at_dawn && p.alive===false)                                  // a held night death has landed at dawn
           add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> died in the night.`);

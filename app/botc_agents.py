@@ -461,6 +461,10 @@ def _seat_status(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
         ],
         "deaths": [
             {"seat": _seat_out(d["player_id"]), "name": game.call_name(d["player_id"]), "cause": d.get("cause"),
+             # How a day death happened is public (the Slayer shoots openly; the Virgin's nominator
+             # dies in front of everyone). What killed someone at night is Grimoire knowledge.
+             **({"how": {"virgin": "executed for nominating the Virgin", "slayer": "shot by the Slayer"}[d["by"]]}
+                if d.get("by") in ("virgin", "slayer") else {}),
              "when": (f"Night {d.get('night_number')}" if "NIGHT" in (d.get("phase") or "")
                       else f"Day {d.get('day_number')}")}
             for d in obs.get("deaths", [])

@@ -749,14 +749,19 @@ class BotcGame:
     # In ST mode the grimoire is edited by hand, so nothing wrote these histories: every seat's
     # context said "no deaths, no nominations, nobody on the block" all game. These log what the
     # Storyteller did, with no rulings of their own.
-    def st_log_death(self, seat: int, cause: str) -> None:
+    def st_log_death(self, seat: int, cause: str, by: Optional[str] = None) -> None:
         """Record a death the ST applied (st_set_alive already flipped the seat). Unlike
-        record_death there is no Scarlet Woman side effect: in ST mode that's the ST's call."""
+        record_death there is no Scarlet Woman side effect: in ST mode that's the ST's call.
+        ``cause`` is "execution", "day" or "night"; ``by`` is what the ST said did it: "virgin"
+        (an execution), "slayer" or "other" by day, "demon" or "other" by night."""
         p = self.player(seat)
-        self.state.deaths_history.append({
+        rec = {
             "phase": self.state.current_phase, "day_number": self.state.day_number,
             "night_number": self.state.night_number, "player_id": seat, "name": p.name, "cause": cause,
-        })
+        }
+        if by:
+            rec["by"] = by
+        self.state.deaths_history.append(rec)
         if cause == "execution":
             self.record_execution(seat)
 
