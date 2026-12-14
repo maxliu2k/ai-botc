@@ -1771,7 +1771,7 @@ _INDEX_HTML = r"""<!doctype html>
   #stpub textarea{ flex:1; resize:none; background:#1a0609; color:var(--ink); border:1px solid var(--edge); border-radius:8px; padding:7px 9px; font:13px var(--sans); max-height:132px; overflow-y:auto; }
   #stpub textarea:focus{ outline:none; border-color:var(--gold-dim); }
 
-  #ref{ border-left:1px solid var(--edge); display:flex; flex-direction:row; min-height:0; background:linear-gradient(rgba(24,6,9,.82),rgba(16,4,6,.9)); backdrop-filter:blur(2px); }
+  #ref{ border-left:1px solid var(--edge); display:flex; flex-direction:row; min-height:0; background:linear-gradient(rgba(24,6,9,.88),rgba(16,4,6,.94)); }   /* no backdrop blur: over the moving 3D/fire/rain it re-blurred the whole panel every frame, for a 2px blur under 85% opacity */
   /* Vertical tab rail on the LEFT edge of the panel — kept clear of the top-right Resume/gear buttons.
      Text is rotated so the rail stays narrow and the reference body keeps its reading width. */
   .tabs{ display:flex; flex-direction:column; flex:0 0 auto; border-right:1px solid var(--edge); padding-top:46px; }
@@ -2368,7 +2368,7 @@ _INDEX_HTML = r"""<!doctype html>
                 0 0 8px  rgba(255,224,120,1), 0 0 16px rgba(255,196,40,.95),
                 0 0 30px rgba(255,176,16,.8), 0 0 52px rgba(255,166,0,.55); }
 
-  #log{ flex:1; min-height:0; border-right:1px solid var(--edge); overflow-y:auto; padding:14px 15px 24px; background:linear-gradient(rgba(21,5,8,.82),rgba(15,3,6,.9)); backdrop-filter:blur(2px); }
+  #log{ flex:1; min-height:0; border-right:1px solid var(--edge); overflow-y:auto; padding:14px 15px 24px; background:linear-gradient(rgba(21,5,8,.88),rgba(15,3,6,.94));   /* no backdrop blur, see #ref */ }
   /* Public-log message kinds: ST narration + action log stand out from AI speech. */
   .k-st{ color:#e6d3a8; } .k-st .who{ color:var(--gold); }
   .k-action{ color:var(--gold-dim); font-style:italic; font-size:12.5px; }
@@ -3105,7 +3105,11 @@ function fireResize(){
   const cv=$('#firecanvas'); if(!cv) return;
   const dpr=Math.min(2, window.devicePixelRatio||1);
   fireW=squareEl.clientWidth; fireH=squareEl.clientHeight;
-  cv.width=Math.max(1,Math.round(fireW*dpr)); cv.height=Math.max(1,Math.round(fireH*dpr));
+  // Only when the size changed. This runs on every board redraw, and setting a canvas's width
+  // reallocates its buffer and wipes it (a one-frame flicker of the effect, every redraw).
+  const tw=Math.max(1,Math.round(fireW*dpr)), th=Math.max(1,Math.round(fireH*dpr));
+  if(fireCtx && cv.width===tw && cv.height===th) return;
+  cv.width=tw; cv.height=th;
   cv.style.width=fireW+'px'; cv.style.height=fireH+'px';
   fireCtx=cv.getContext('2d'); fireCtx.setTransform(dpr,0,0,dpr,0,0);
 }
@@ -3176,7 +3180,8 @@ function updateFire(){
   // vignette, fog, red horizon, storminess — which meant a small table looked colder and
   // darker than a big one at the same point in the game (a death was worth 2x as much dread
   // at 5 seats as at 8). --life (alive/total) is untouched; it only dims the city windows.
-  document.documentElement.style.setProperty('--life', life.toFixed(3));
+  const lifeS=life.toFixed(3);   // a root custom property: only touch it when it changes (restyles the page)
+  if(lifeS!==updateFire.life){ updateFire.life=lifeS; document.documentElement.style.setProperty('--life', lifeS); }
   if(!fireRAF && (fireInten>0 || fireParts.length)){ fireLast=0; fireRAF=requestAnimationFrame(fireStep); }
   updateWeather();
 }
@@ -3189,7 +3194,11 @@ function rainResize(){
   const cv=$('#raincanvas'); if(!cv) return;
   const dpr=Math.min(2, window.devicePixelRatio||1);
   rainW=squareEl.clientWidth; rainH=squareEl.clientHeight;
-  cv.width=Math.max(1,Math.round(rainW*dpr)); cv.height=Math.max(1,Math.round(rainH*dpr));
+  // Only when the size changed. This runs on every board redraw, and setting a canvas's width
+  // reallocates its buffer and wipes it (a one-frame flicker of the effect, every redraw).
+  const tw=Math.max(1,Math.round(rainW*dpr)), th=Math.max(1,Math.round(rainH*dpr));
+  if(rainCtx && cv.width===tw && cv.height===th) return;
+  cv.width=tw; cv.height=th;
   cv.style.width=rainW+'px'; cv.style.height=rainH+'px';
   rainCtx=cv.getContext('2d'); rainCtx.setTransform(dpr,0,0,dpr,0,0);
 }
@@ -3248,9 +3257,30 @@ function updateWeather(){
 // Reminder tokens hold a CONSTANT size across board sizes (see .chip / --rsc). 1.0 = the 12-seat
 // baseline, 41px — small enough to tuck under even a big token in a 6-seat game.
 const RSCALE=1.0;
+// Replace only the seats whose markup changed. The board used to be rebuilt whole on every call —
+// every seat's DOM, style and paint — and a vote's sweep calls this once per seat it passes (15
+// rebuilds a vote at 15 players). A full rebuild also restarted any token animation still in flight
+// on seats that hadn't changed at all. A different seat count rebuilds whole, as before.
+let seatHtmlCache=[];
+function patchSeats(ids, htmls){
+  const kids=circleEl.children;
+  if(kids.length!==htmls.length || seatHtmlCache.length!==htmls.length){
+    circleEl.innerHTML=htmls.join(''); seatHtmlCache=htmls.slice(); return;
+  }
+  const tpl=document.createElement('template');
+  for(let i=0;i<htmls.length;i++){
+    if(htmls[i]===seatHtmlCache[i] && kids[i] && kids[i].dataset.seat===String(ids[i])) continue;
+    tpl.innerHTML=htmls[i];
+    const el=tpl.content.firstElementChild; if(el) circleEl.replaceChild(el, kids[i]);
+    seatHtmlCache[i]=htmls[i];
+  }
+}
 function layoutCircle(){
+  // During a history replay the board is drawn once at the end (see flushReplay), not after every
+  // event; animations from the past aren't replayed either.
+  if(replaying){ replayDeferred.add('layout'); pendingAnim={}; if(nomination) nomination.freshMark=null; return; }
   const W=squareEl.clientWidth, H=squareEl.clientHeight;
-  const ids=Object.keys(seats).map(Number).sort((a,b)=>a-b), n=ids.length; if(!n){ circleEl.innerHTML=''; handsEl.innerHTML=''; if(ticksEl) ticksEl.innerHTML=''; return; }
+  const ids=Object.keys(seats).map(Number).sort((a,b)=>a-b), n=ids.length; if(!n){ circleEl.innerHTML=''; seatHtmlCache=[]; handsEl.innerHTML=''; if(ticksEl) ticksEl.innerHTML=''; return; }
   // Scale tokens/avatars to the seat spacing. The upper clamp is 1.0 — the
   // 12-player baseline — so small games hold that size instead of ballooning
   // (an 8-player ring would otherwise scale to ~1.48 and swamp the screen);
@@ -3293,7 +3323,7 @@ function layoutCircle(){
   { const bb=squareEl.getBoundingClientRect();
     window.__boardGeo={x:bb.left+cx, y:bb.top+cy, r:R, tok:TOK}; }
   drawTicks(cx, cy, R, scale);
-  circleEl.innerHTML=ids.map((seat,i)=>{
+  const seatHtml=ids.map((seat,i)=>{
     const s=seats[seat], ang=-Math.PI/2 + i*2*Math.PI/n, co=Math.cos(ang), so=Math.sin(ang);
     const ax=cx+R*co, ay=cy+R*so;                              // avatar (square) centre, on the ring
     const an=pendingAnim[seat];
@@ -3409,7 +3439,8 @@ function layoutCircle(){
     // data-evil marks the seats a demon bluff may be dropped on — only evil players claim one.
     const isEvil=String(s.alignment||'').toLowerCase()==='evil';
     return `<div class="seat${dead}${nomCls}${onBlock?' on-block':''}" data-seat="${seat}"${!s.character?' data-empty="1"':''}${isEvil?' data-evil="1"':''} style="left:${ax}px;top:${ay}px">${av}${lbl}${tok}${chips}</div>`;
-  }).join('');
+  });
+  patchSeats(ids, seatHtml);
   renderHands();
   updateFire();    // the centre burns hotter as the game closes in
   pendingAnim={};  // animations are one-shot; consumed by this render
@@ -3419,6 +3450,7 @@ function layoutCircle(){
 
 function renderHub(st){
   st=st||lastPhase; lastPhase=st;
+  if(replaying){ replayDeferred.add('hub'); return; }   // drawn once when the replay ends
   // The reveal is always played at night — curtain down, fireworks over a dark city.
   const night=/NIGHT/.test(st.phase||'') || revealMode;
   hubEl.className='hub'+(night?' night':'');
@@ -3897,6 +3929,7 @@ nombarEl.addEventListener('click',e=>{ const b=e.target.closest('[data-nom]'); i
 
 // Board-corner readouts: 3 demon-bluff token slots (bottom-left) and the day/alive box (bottom-right).
 function renderCorners(){
+  if(replaying){ replayDeferred.add('corners'); return; }
   const showB = dealt && !revealMode;
   bluffbarEl.style.display = showB ? '' : 'none';
   if(showB){
@@ -3938,7 +3971,7 @@ function renderCorners(){
   }
 }
 
-function add(kind,html){ const d=document.createElement('div'); d.className='line k-'+kind; d.innerHTML=html; logEl.appendChild(d); logEl.scrollTop=logEl.scrollHeight; }
+function add(kind,html){ const d=document.createElement('div'); d.className='line k-'+kind; d.innerHTML=html; logEl.appendChild(d); scrollSoon(logEl); }
 
 // Animated "thinking" pill at the foot of the log — which seats have a model call in flight.
 function renderThinkbar(){
@@ -3976,7 +4009,7 @@ function speakLine(seat, text){
   const d=document.createElement('div'); d.className='line k-speak';
   d.innerHTML=`<b>${esc(aliasOf(seats[seat]&&seats[seat].name))}</b>: <span class="stream-text${text==null?' streaming':''}"></span>`;
   logEl.appendChild(d); const span=d.querySelector('.stream-text');
-  if(text!=null){ span.textContent=text; logEl.scrollTop=logEl.scrollHeight; }
+  if(text!=null){ span.textContent=text; scrollSoon(logEl); }
   return span;
 }
 function streamStart(evt){
@@ -4001,11 +4034,19 @@ function streamStart(evt){
     if(span){ span.classList.remove('pending'); span.classList.add('streaming'); span.textContent=''; }
   }
   streamState[id]={kind, seat, span, buf:''};
-  if(kind!=='chat') logEl.scrollTop=logEl.scrollHeight;
+  if(kind!=='chat') scrollSoon(logEl);
+}
+// A streamed line arrives a few characters at a time, hundreds of times a speech. Reading
+// scrollHeight to scroll after each one forced a layout of the whole log every time; the text is
+// still set at once, but the scroll now happens at most once a frame.
+const scrollWant=new Set(); let scrollRaf=0;
+function scrollSoon(el){
+  scrollWant.add(el);
+  if(!scrollRaf) scrollRaf=requestAnimationFrame(()=>{ scrollRaf=0; scrollWant.forEach(x=>{ x.scrollTop=x.scrollHeight; }); scrollWant.clear(); });
 }
 function streamDelta(evt){
   const st=streamState[evt.id]; if(!st) return; st.buf+=evt.delta;
-  if(st.span){ st.span.textContent=st.buf; (st.kind==='chat'?chatBodyEl:logEl).scrollTop=(st.kind==='chat'?chatBodyEl:logEl).scrollHeight; }
+  if(st.span){ st.span.textContent=st.buf; scrollSoon(st.kind==='chat'?chatBodyEl:logEl); }
 }
 function streamEnd(evt){
   const st=streamState[evt.id], text=(evt.text||(st&&st.buf)||'').trim();
@@ -4134,6 +4175,7 @@ function renderSpeech(entry){
 
 function renderRef(which){
   which=which||refTab; refTab=which;
+  if(replaying){ replayDeferred.add('ref'); return; }
   if(!refData) return; const b=$('#refbody');
   if(which==='script'){ b.innerHTML=TEAMS.map(t=>{ const rows=refData.script.filter(r=>r.team===t); if(!rows.length)return'';
     return `<div class="teamhdr">${t} (${rows.length})</div>`+rows.map(r=>`<div class="role"><img class="ric" src="${ICON(r.id)}" onerror="this.style.display='none'"><span class="rn" style="color:${TCOL[t]}">${esc(r.name)}</span><div class="ra">${esc(r.ability)}</div></div>`).join(''); }).join('');
@@ -4646,7 +4688,19 @@ function renderDayFlow(){
 // After replaying the history (Resume, or a reconnect): a discussion is driven by this page, so a
 // reload ends it, and its 'phase_start' with no 'phase_done' left a "Public discussion" bar that
 // never went away. Offer to restart it instead.
+// Resuming replays the whole history, and every board update used to redraw the board and the hub
+// along the way (a Day-3 game: ~100 ms in one block, growing with the game). They're deferred
+// while replaying and drawn once here.
+const replayDeferred=new Set();
+function flushReplay(){
+  const d=new Set(replayDeferred); replayDeferred.clear();
+  if(d.has('hub')) renderHub();
+  if(d.has('layout')) layoutCircle();
+  if(d.has('corners')) renderCorners();
+  if(d.has('ref')) renderRef();
+}
 function afterReplay(){
+  flushReplay();
   if(aiPhase.running && aiPhase.label==='Public discussion' && !disc.active){ aiPhase.running=false; discInterrupted=true; }
   renderDayFlow();
 }
