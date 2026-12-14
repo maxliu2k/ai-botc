@@ -1696,8 +1696,13 @@ def _rainbow_logo() -> str:
 
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
+    try:
+        city_v = str(int((_ASSETS / "city3d.worker.js").stat().st_mtime))
+    except OSError:
+        city_v = "0"
     return HTMLResponse(_INDEX_HTML.replace("__RAINBOW_LOGO__", _rainbow_logo())
-                        .replace("__ROSTER_ALIAS__", json.dumps(ROSTER_ALIAS)))
+                        .replace("__ROSTER_ALIAS__", json.dumps(ROSTER_ALIAS))
+                        .replace("__CITY_V__", city_v))
 
 
 # --------------------------------------------------------------------------
@@ -2579,9 +2584,6 @@ _INDEX_HTML = r"""<!doctype html>
   body.lg .teamhdr{ font-family:var(--sans); letter-spacing:1.4px; border-bottom-color:rgba(255,255,255,.08); }
   body.lg .tab{ color:var(--faint); border-bottom-color:rgba(255,255,255,.06); }
   body.lg .tab.active{ color:var(--ink); }
-  /* The 3D city behind everything, muted towards a neutral night so the glass picks up cool tones
-     rather than the gothic red (one colour-matrix filter on the canvas: cheap on the GPU). */
-  body.lg #city{ filter:saturate(.35) brightness(.72) contrast(1.05); }
   /* Header capsules and sheets pick up the neutral palette too. */
   body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn){ color:var(--ink); }
   body.lg #ttsBtn.on{ color:#fff; box-shadow:inset 0 1px 0 rgba(255,255,255,.30), 0 0 0 1.5px var(--good), 0 6px 22px rgba(0,0,0,.40); }
@@ -2977,7 +2979,9 @@ function gearPath(cx,cy,m,N,phase){
   // Carry the page's own cache-buster onto the worker URL. Without it the browser happily
   // reuses a cached worker script while the page reloads fresh — so backdrop edits appeared
   // to do nothing, and worse, looked "verified" against stale code.
-  try { worker = new Worker('/assets/city3d.worker.js' + (location.search || '')); }
+  // ?v= is the worker file's modification time (filled in by the server), so an edited city is
+  // never served from the browser's cache — it once kept running an old copy after a change.
+  try { worker = new Worker('/assets/city3d.worker.js?v=__CITY_V__' + (location.search ? '&' + location.search.slice(1) : '')); }
   catch (e) { console.error('city worker failed to start — backdrop disabled', e); return; }
   function night(){ return document.body.classList.contains('night') ? 1 : 0; }
 
@@ -2991,8 +2995,13 @@ function gearPath(cx,cy,m,N,phase){
   try { off = canvas.transferControlToOffscreen(); }
   catch (e) { console.error('transferControlToOffscreen failed — backdrop disabled', e); return; }
   var bgFps=30; try{ var f=parseInt(localStorage.getItem('botc.bgfps'),10); if([0,15,30,60].indexOf(f)>=0) bgFps=f; }catch(e){}
+  // Which city to build: the futuristic one under the Glass theme (Full or Light), the gothic one
+  // under Off. Same rule as lgMode() further down, which can't be called yet at this point.
+  var cityFuture=(function(){ try{ var gm=localStorage.getItem('botc.glass'); if(gm==='off') return false; if(gm==='full'||gm==='light') return true; }catch(e){}
+    return !(window.matchMedia && matchMedia('(prefers-reduced-transparency: reduce)').matches); })();
+  window.__cityFuture=cityFuture;
   worker.postMessage({ type:'init', canvas: off, w: innerWidth, h: innerHeight, dpr: dpr(),
-                       night: night(), dread: 0, boardGeo: window.__boardGeo || null, bloom: true, fps: bgFps }, [off]);
+                       night: night(), dread: 0, boardGeo: window.__boardGeo || null, bloom: true, fps: bgFps, future: cityFuture }, [off]);
   window.__bgFps=bgFps;
   // Feed DOM-state changes to the worker on a light 10Hz poll (off the render path).
   var lW=innerWidth, lH=innerHeight, lN=night(), lHid=document.hidden, lBG=window.__boardGeo || null;
@@ -5827,7 +5836,10 @@ document.addEventListener('pointermove', e=>{
 }, {passive:true});
 document.addEventListener('pointerout', e=>{ const el=e.target.closest && e.target.closest(LG_SEL);
   if(el && !el.contains(e.relatedTarget)){ el.style.removeProperty('--lgx'); el.style.removeProperty('--lgy'); } });
-$('#glassMode').addEventListener('change', e=>{ try{ localStorage.setItem('botc.glass', e.target.value); }catch(_){} lgSet(e.target.value); });
+$('#glassMode').addEventListener('change', e=>{ try{ localStorage.setItem('botc.glass', e.target.value); }catch(_){} lgSet(e.target.value);
+  // The city is built once, at load: switching between the gothic and the futuristic one reloads
+  // the page (a game this tab was running resumes by itself).
+  if(typeof window.__cityFuture==='boolean' && (e.target.value!=='off')!==window.__cityFuture) location.reload(); });
 lgSet(lgMode()); lgWatch();
 
 // ---- The status line expires --------------------------------------------------------------

@@ -1165,7 +1165,44 @@ function _bbMakeCanvas(ctx) {
 // perfect checkerboard. Nearest mag filter keeps windows crisp; mipmaps keep
 // the far field calm.
 // ---------------------------------------------------------------------------
+// FUTURE (Glass theme) switch for the texture makers below, set by initCity3D before anything is
+// built. Ribbon glazing: each floor is a continuous band of glass lit in runs of cool white, ice
+// blue and violet (no warm lamplight), some floors dark, a few with a cyan accent line — the sleek
+// curtain wall instead of punched office windows. Same grid as the punched sheets, so the facade
+// relief maps still line up by floor.
+var __CITY_FUTURE = false;
+function _bbRibbonTexture(THREE_, makeCanvas, rand, density, C, R, cell) {
+  var W = C * cell, H = R * cell, c = makeCanvas(W, H), g = c.getContext('2d');
+  g.fillStyle = '#04060c'; g.fillRect(0, 0, W, H);
+  var COLS = ['#d8f6ff', '#bfeaff', '#a6dcff', '#e8eeff', '#cfc4ff', '#9ff0ff'];
+  for (var y = 0; y < R; y++) {
+    if (rand() < 0.14) continue;                                   // a dark floor
+    var by = y * cell + cell * 0.30, bh = cell * 0.40, x = 0;
+    while (x < W) {
+      var segW = cell * (1 + ((rand() * 3) | 0));                  // runs of 1-3 bays
+      if (rand() < density + 0.18) {
+        var col = COLS[(rand() * COLS.length) | 0];
+        g.shadowColor = col; g.shadowBlur = cell * 0.35;
+        g.globalAlpha = 0.45 + rand() * 0.5;
+        g.fillStyle = col;
+        g.fillRect(x + 1, by, Math.min(segW, W - x) - 2, bh);
+      }
+      x += segW;
+    }
+    if (rand() < 0.18) {                                           // a hairline accent along the slab edge
+      g.shadowColor = '#7ff3ff'; g.shadowBlur = cell * 0.2; g.globalAlpha = 0.9; g.fillStyle = '#7ff3ff';
+      g.fillRect(0, y * cell + cell * 0.86, W, Math.max(1, cell * 0.05));
+    }
+  }
+  g.shadowBlur = 0; g.globalAlpha = 1;
+  var t = new THREE_.CanvasTexture(c);
+  t.colorSpace = THREE_.SRGBColorSpace;
+  t.magFilter = THREE_.LinearFilter; t.minFilter = THREE_.LinearMipmapLinearFilter; t.generateMipmaps = true;
+  t.wrapS = t.wrapT = THREE_.RepeatWrapping; t.anisotropy = 4; t.needsUpdate = true;
+  return t;
+}
 function _bbWinTexture(THREE_, makeCanvas, rand, pal, density) {
+  if (__CITY_FUTURE) return _bbRibbonTexture(THREE_, makeCanvas, rand, density, 6, 8, 32);
   // High-res, soft-lit windows with a baked glow halo (canvas shadowBlur) so
   // the lights read as GLOWING, not flat blocky dots — the cheap stand-in for
   // real bloom. Warm tungsten dominates with cool office/TV accents; each
@@ -1233,6 +1270,7 @@ function _bbWinTexture(THREE_, makeCanvas, rand, pal, density) {
 // segment can carry its own floor-true repeat.
 // ---------------------------------------------------------------------------
 function _bbLandmarkWinTexture(THREE_, makeCanvas, rand) {
+  if (__CITY_FUTURE) return _bbRibbonTexture(THREE_, makeCanvas, rand, 0.5, 8, 8, 26);
   // Same soft-glow treatment as the fillers, at the landmarks' 8x8 grid so the
   // hero towers read consistently with the rest of the skyline.
   var N = 8, cell = 26, S = N * cell;
@@ -1838,12 +1876,10 @@ function buildBuildings(ctx) {
       var EW = 512, EH = 256;
       var ec = makeCanvas(EW, EH), eg = ec.getContext('2d');
       var egr = eg.createLinearGradient(0, 0, 0, EH);
-      egr.addColorStop(0.00, '#340c10');               // zenith maroon
-      egr.addColorStop(0.46, '#6f2724');
-      egr.addColorStop(0.56, '#a84a38');
-      egr.addColorStop(0.62, '#c9704a');               // warm horizon band
-      egr.addColorStop(0.70, '#5a2e2c');
-      egr.addColorStop(1.00, '#140c0e');               // ground
+      var ESTOPS = (ctx && ctx.future)
+        ? [[0.00, '#0b1734'], [0.46, '#1f4a86'], [0.56, '#4f8fc8'], [0.62, '#a6e2ff'], [0.70, '#1d2c48'], [1.00, '#080b14']]   // FUTURE: cobalt sky, ice-blue horizon
+        : [[0.00, '#340c10'], [0.46, '#6f2724'], [0.56, '#a84a38'], [0.62, '#c9704a'], [0.70, '#5a2e2c'], [1.00, '#140c0e']];  // maroon sky, warm horizon band
+      for (var esi = 0; esi < ESTOPS.length; esi++) egr.addColorStop(ESTOPS[esi][0], ESTOPS[esi][1]);
       eg.fillStyle = egr; eg.fillRect(0, 0, EW, EH);
       // horizon glow streak
       var hg = eg.createLinearGradient(0, EH * 0.5, 0, EH * 0.68);
@@ -1888,6 +1924,19 @@ function buildBuildings(ctx) {
   // material colour so the old mood (near-black towers under glowing windows)
   // is preserved. Dark night tints alone made the day city a black silhouette.
   var TINTS = [0x9a908a, 0x8b929c, 0xa39a8e, 0x848c94, 0x9c8f88, 0x8e94a2, 0xa8a09a, 0x8a9098];
+  // FUTURE (Glass theme): a cool glass-and-light skyline instead of the maroon-dusk stone city —
+  // cool-white and violet interiors (no warm lamplight), blue-grey glass facades, more of them
+  // reflective, taller and rounder towers downtown, every edge traced in light (section 3c),
+  // needles on the supertalls, sleek landmarks only, and flying traffic (buildSkyTraffic).
+  var FUT = !!(ctx && ctx.future);
+  if (FUT) {
+    PAL_COOL = ['#cff6ff', '#a6ecff', '#e9f6ff', '#b8dcff'];
+    PAL_WARM = ['#d9ccff', '#b9f0ff', '#e6f2ff', '#c4b8ff'];
+    PAL_MIX = ['#cff6ff', '#d9ccff', '#a6ecff', '#ffffff', '#b8dcff'];
+    PAL_NEONISH = ['#7ff3ff', '#c39bff', '#ff8be0', '#cff6ff', '#9ad8ff'];
+    PAL_DIM = ['#9fb8d8', '#b9c8e8', '#8fa6c8'];
+    TINTS = [0x7d8ba0, 0x6f7f98, 0x8996ab, 0x66748c, 0x93a0b4, 0x5e6c84, 0x8592a8, 0x74829a];
+  }
 
   // ==========================================================================
   // 1. Gather + filter lots (actual schema: min-corner x/z, w/d, height).
@@ -1998,6 +2047,8 @@ function buildBuildings(ctx) {
       var falloff = 1 - (r - 315) / 285;
       h = Math.min(340, Math.round((h * 2.6 + 40) * (0.6 + 0.4 * falloff)));
     }
+    if (FUT && (L.district === 'commercial' || L.district === 'midtown' || L.district === 'downtown') && h >= 40)
+      h = Math.min(420, Math.round(h * 1.25));   // FUTURE: a taller core
     // Duck under (or clear out for) the elevated freeway so the deck never
     // pierces a building. Lots whose footprint reaches into the deck corridor
     // are clamped below the local deck underside; where the deck runs too low to
@@ -2067,6 +2118,10 @@ function buildBuildings(ctx) {
   // space is better spent on the shapes that actually read at this distance.
   var EXTRA_ORDER = ['arch', 'obsTower', 'ziggurat', 'obelisk', 'crossTower', 'sail',
                      'chrysler', 'taipei', 'petronas', 'boc', 'transam', 'torso'];
+  if (FUT) {   // FUTURE: no Art Deco or masonry monuments — the Empire State / Chrysler / ziggurat / obelisk give way
+    SPOT_PREF.clockTower = 'torso';
+    EXTRA_ORDER = ['sail', 'crossTower', 'obsTower', 'arch', 'taipei', 'petronas', 'boc', 'transam'];
+  }
 
   var spots = [];                                     // normalized {name, cx, cz, w, d, height}
   var planSpots = plan.landmarkSpots || [];
@@ -2304,7 +2359,7 @@ function buildBuildings(ctx) {
     if (!cellsFree(eCells)) continue;
     claimCells(eCells);
     // A few taller commercial/midtown towers go cylindrical for skyline variety.
-    if (q.h >= 60 && q.district !== 'industrial' && q.district !== 'residential' && rand() < 0.10) {
+    if (q.h >= 60 && q.district !== 'industrial' && q.district !== 'residential' && rand() < (FUT ? 0.26 : 0.10)) {
       entry.round = true;
       entry.w = entry.d = Math.min(entry.w, entry.d);
       buckets.round.push(entry);
@@ -2328,7 +2383,8 @@ function buildBuildings(ctx) {
   // Glass-tower buckets read as reflective skyscrapers (MeshStandard, metalness,
   // sky envMap); everyone else is matte stone/brick (MeshLambert) — that's the
   // house/shop vs skyscraper distinction. GLASSY set is tall, glassy districts.
-  var GLASSY = { twrA: 1, twrB: 1, hiCool: 1, round: 1 };
+  var GLASSY = FUT ? { twrA: 1, twrB: 1, hiCool: 1, hiWarm: 1, loCool: 1, loWarm: 1, round: 1 }
+                   : { twrA: 1, twrB: 1, hiCool: 1, round: 1 };
   var VARIANTS = 3;                                     // window-pattern variants per bucket
   // (facade PBR maps were generated earlier, before the landmark kit)
 
@@ -2376,6 +2432,9 @@ function buildBuildings(ctx) {
           envMap: envMap, envMapIntensity: 1.5
         });
         mat.userData.glass = true;   // so bloom/day-night can dim the reflection at night
+        if (FUT) {   // FUTURE: smooth mirror curtain wall by day — barely any mullion relief, sleeker glass
+          mat.normalScale.set(0.12, 0.12); mat.roughnessMap = null; mat.roughness = 0.3; mat.metalness = 0.85;
+        }
       } else {
         var aMap = facade.albedo.clone(); aMap.repeat.set(repX, repY); aMap.needsUpdate = true;
         mat = new THREE_.MeshLambertMaterial({
@@ -2414,6 +2473,64 @@ function buildBuildings(ctx) {
       mesh.name = 'filler_' + key + '_' + vi;
       root.add(mesh);
       fillerDraws += 1;
+    }
+  }
+
+  // ==========================================================================
+  // 3c. FUTURE light lines — every building over a few storeys has its vertical edges and roof
+  //     line traced in light (drums get rings), and the supertalls get lit needles. One instanced
+  //     draw for the bars, one for the rings; colour per building; dim by day, glowing at night
+  //     (bbStep drives edgeMat, and the bloom pass does the glow).
+  // ==========================================================================
+  var edgeMat = null;
+  if (FUT && mains.length) {
+    var EDGE_COLS = [0x6ff0ff, 0x6ff0ff, 0xbfe9ff, 0x9a8bff, 0x6ff0ff, 0xff6fd8, 0xbfe9ff, 0x6ff0ff];
+    var bars = [], rings = [];
+    for (j = 0; j < mains.length; j++) {
+      var mb = mains[j]; if (mb.h < 26) continue;
+      var ecol = EDGE_COLS[(rand() * EDGE_COLS.length) | 0], th = 0.5 + Math.min(0.9, mb.h / 300);
+      if (mb.round) {
+        rings.push({ x: mb.x, z: mb.z, r: mb.w * 0.5 + 0.3, y: mb.h - 0.7, c: ecol });
+        if (mb.h > 90) rings.push({ x: mb.x, z: mb.z, r: mb.w * 0.5 + 0.3, y: mb.h * 0.55, c: ecol });
+        if (mb.h > 180) rings.push({ x: mb.x, z: mb.z, r: mb.w * 0.5 + 0.3, y: mb.h * 0.28, c: ecol });
+      } else {
+        var hw = mb.w / 2, hd = mb.d / 2;
+        bars.push({ x: mb.x - hw, y: mb.h / 2, z: mb.z - hd, sx: th, sy: mb.h, sz: th, c: ecol });
+        bars.push({ x: mb.x + hw, y: mb.h / 2, z: mb.z - hd, sx: th, sy: mb.h, sz: th, c: ecol });
+        bars.push({ x: mb.x - hw, y: mb.h / 2, z: mb.z + hd, sx: th, sy: mb.h, sz: th, c: ecol });
+        bars.push({ x: mb.x + hw, y: mb.h / 2, z: mb.z + hd, sx: th, sy: mb.h, sz: th, c: ecol });
+        bars.push({ x: mb.x, y: mb.h, z: mb.z - hd, sx: mb.w + th, sy: th, sz: th, c: ecol });
+        bars.push({ x: mb.x, y: mb.h, z: mb.z + hd, sx: mb.w + th, sy: th, sz: th, c: ecol });
+        bars.push({ x: mb.x - hw, y: mb.h, z: mb.z, sx: th, sy: th, sz: mb.d + th, c: ecol });
+        bars.push({ x: mb.x + hw, y: mb.h, z: mb.z, sx: th, sy: th, sz: mb.d + th, c: ecol });
+      }
+      if (mb.h >= 120 && rand() < 0.45) {
+        var sh = 16 + mb.h * 0.2;
+        bars.push({ x: mb.x, y: mb.h + sh / 2, z: mb.z, sx: 1.1, sy: sh, sz: 1.1, c: 0xffffff });
+      }
+    }
+    edgeMat = new THREE_.MeshBasicMaterial({ color: 0xffffff });
+    edgeMat.toneMapped = false;                         // HDR values feed the bloom at night
+    if (bars.length) {
+      var eBars = new THREE_.InstancedMesh(boxGeo, edgeMat, bars.length);
+      for (j = 0; j < bars.length; j++) {
+        var bb = bars[j];
+        o.position.set(bb.x, bb.y, bb.z); o.rotation.set(0, 0, 0); o.scale.set(bb.sx, bb.sy, bb.sz); o.updateMatrix();
+        eBars.setMatrixAt(j, o.matrix); eBars.setColorAt(j, col.setHex(bb.c));
+      }
+      eBars.instanceMatrix.needsUpdate = true; if (eBars.instanceColor) eBars.instanceColor.needsUpdate = true;
+      eBars.name = 'futureEdges'; root.add(eBars); fillerDraws += 1;
+    }
+    if (rings.length) {
+      var ringGeo = new THREE_.CylinderGeometry(1, 1, 1, 24, 1, true);
+      var eRings = new THREE_.InstancedMesh(ringGeo, edgeMat, rings.length);
+      for (j = 0; j < rings.length; j++) {
+        var rg = rings[j];
+        o.position.set(rg.x, rg.y, rg.z); o.rotation.set(0, 0, 0); o.scale.set(rg.r, 1.2, rg.r); o.updateMatrix();
+        eRings.setMatrixAt(j, o.matrix); eRings.setColorAt(j, col.setHex(rg.c));
+      }
+      eRings.instanceMatrix.needsUpdate = true; if (eRings.instanceColor) eRings.instanceColor.needsUpdate = true;
+      eRings.name = 'futureRings'; root.add(eRings); fillerDraws += 1;
     }
   }
 
@@ -2509,6 +2626,7 @@ function buildBuildings(ctx) {
     }
     tankMesh.instanceMatrix.needsUpdate = true;
     tankMesh.name = 'roofTanks';
+    if (FUT) tankMesh.visible = false;   // FUTURE: no wooden water tanks on glass towers
     root.add(tankMesh);
     clutterDraws += 1;
   }
@@ -2577,7 +2695,7 @@ function buildBuildings(ctx) {
   //    Windows: dim by day, bright at night; dread quietly turns lights out.
   //    Neon: faint by day, full at night.
   // ==========================================================================
-  var cur = { win: 1.0, neon: 0.6, facade: 1.0, refl: 1.5 };
+  var cur = { win: 1.0, neon: 0.6, facade: 1.0, refl: 1.5, edge: 1.0 };
   function bbStep(t, dt) {
     var night = false, dread = 0;
     if (ctx) {
@@ -2586,7 +2704,7 @@ function buildBuildings(ctx) {
     }
     // Day windows drop to near-off: under real daylight a lit window is
     // invisible, and the old 0.5 made every facade sparkle at noon.
-    var twin = (night ? 1.6 : 0.05) * (1 - dread * 0.22);   // day windows barely lit (daylight drowns them)
+    var twin = (night ? 1.6 : (FUT ? 0.22 : 0.05)) * (1 - dread * 0.22);   // day windows barely lit (daylight drowns them); the future city's ribbons still read faintly
     var tneon = (night ? 1.0 : 0.06) * (1 - dread * 0.3);
     // Facade albedo multiplier: FULL by day (buildings are brightly sunlit),
     // pulled down at night so the towers recede into silhouette behind their
@@ -2600,6 +2718,8 @@ function buildBuildings(ctx) {
     cur.neon += (tneon - cur.neon) * kk;
     cur.facade += (tfac - cur.facade) * kk;
     cur.refl += (trefl - cur.refl) * kk;
+    cur.edge += ((night ? 2.4 : 0.85) * (1 - dread * 0.3) - cur.edge) * kk;   // FUTURE light lines: crisp by day, glowing by night
+    if (edgeMat) edgeMat.color.setScalar(cur.edge);
     var n;
     for (n = 0; n < fillerMats.length; n++) {
       fillerMats[n].emissiveIntensity = cur.win;
@@ -2721,6 +2841,19 @@ function buildSky(ctx) {
     cloudNight:    new THREE.Color(0x2a3348),
     cloudDread:    new THREE.Color(0x3a2f33)
   };
+  if (ctx && ctx.future) {
+    // FUTURE (Glass theme): a clean cobalt day fading to ice blue at the horizon, and an indigo
+    // night with a violet glow low in the sky; neutral-cool light instead of the maroon dusk.
+    PAL.dayZenith.setHex(0x1d4a8c);   PAL.dayHorizon.setHex(0x8cc4ea);
+    PAL.nightZenith.setHex(0x04050d); PAL.nightHorizon.setHex(0x1c1640);
+    PAL.dreadZenith.setHex(0x0e0a1c); PAL.dreadHorizon.setHex(0x351a44);
+    PAL.sunLight.setHex(0xf3f7ff);    PAL.moonLight.setHex(0xb6c8ee);
+    PAL.fogDay.setHex(0x86b6dc);      PAL.fogNight.setHex(0x090a1a);   PAL.fogDread.setHex(0x22102e);
+    PAL.hemiSkyDay.setHex(0xc3d9f2);  PAL.hemiGndDay.setHex(0x4a5566);
+    PAL.hemiSkyNight.setHex(0x2c3c6c); PAL.hemiGndNight.setHex(0x0a0b14);
+    PAL.hemiSkyDread.setHex(0x2a2440); PAL.hemiGndDread.setHex(0x0e0c14);
+    PAL.cloudDay.setHex(0xeef5ff);    PAL.cloudNight.setHex(0x262f4c); PAL.cloudDread.setHex(0x2e2640);
+  }
 
   // FogExp2 density targets: day is a light warm haze (the city must read
   // sunlit, not smothered), night 0.00040; dread adds up to +0.0007 while
@@ -3999,6 +4132,15 @@ function buildClocktower(ctx) {
   var THREE = _tcGetThree(ctx);
   var spec = towerSpec();
   var P = spec.palette;
+  if (ctx && ctx.future) {
+    // FUTURE: the tower in dark blue-black glass and polished metal, lit cool white and cyan.
+    P = Object.assign({}, P, {
+      stoneDark: 0x161b26, stoneMid: 0x1f2634, stoneTrim: 0x2c3546, roof: 0x121722, surround: 0x0c0f16,
+      dialBase: 0x05070c, dialGlow: 0x1a4a66, hand: 0xe8f4ff, windowBase: 0x05080d, windowGlow: 0x5fe6ff,
+      metal: 0x2a3344, lampBase: 0x0a1018, lampGlow: 0x9ee8ff, plaza: 0x141922, inlay: 0x5fe6ff,
+      wood: 0x1c2230, foliage: 0x16241f, warmLight: 0xbfe6ff
+    });
+  }
   var TWO_PI = Math.PI * 2;
 
   var group = new THREE.Group();
@@ -4021,6 +4163,15 @@ function buildClocktower(ctx) {
     wood:      new THREE.MeshStandardMaterial({ color: P.wood,      roughness: 0.85, metalness: 0.0 }),
     foliage:   new THREE.MeshStandardMaterial({ color: P.foliage,   roughness: 0.95, metalness: 0.0 })
   };
+  if (ctx && ctx.future) {   // FUTURE: glossy dark glass and polished metal, not matte stone
+    mat.stoneDark.roughness = 0.28; mat.stoneDark.metalness = 0.65;
+    mat.stoneMid.roughness = 0.24;  mat.stoneMid.metalness = 0.7;
+    mat.stoneTrim.roughness = 0.2;  mat.stoneTrim.metalness = 0.85;
+    mat.roof.roughness = 0.22;      mat.roof.metalness = 0.8;
+    mat.surround.roughness = 0.3;   mat.surround.metalness = 0.7;
+    mat.inlay.emissive = new THREE.Color(P.inlay); mat.inlay.emissiveIntensity = 1.4;   // cyan trim lines glow
+    mat.dial.emissiveIntensity = 0.9;   // a dark glass face with a soft cool glow, not a white lamp
+  }
 
   /* ---- shared unit geometries (scaled per instance) ---------------------- */
   var unitBox   = new THREE.BoxGeometry(1, 1, 1);
@@ -4380,7 +4531,7 @@ function buildClocktower(ctx) {
   belfryGlow.castShadow = false;
   group.add(belfryGlow);
 
-  var plazaGlow = new THREE.PointLight(0xffc890, 350, 80, 1.9);
+  var plazaGlow = new THREE.PointLight((ctx && ctx.future) ? 0x9ee8ff : 0xffc890, 350, 80, 1.9);
   plazaGlow.name = 'clocktowerPlazaGlow';
   plazaGlow.position.set(0, 9, 0);
   plazaGlow.castShadow = false;
@@ -5138,6 +5289,55 @@ function buildEnvirons(ctx) {
   ctx.world = ctx.world || {}; ctx.world.environs = group;
 }
 
+// ============================================================================
+// FUTURE (Glass theme): flying traffic. Vehicles stream round the city on elliptical sky lanes
+// above most of the skyline, each an elongated light that blooms into a streak at night. One
+// instanced draw; positions are a closed-form function of time, so there is nothing to integrate
+// and no allocation per frame. Reduced motion freezes them in place.
+// ============================================================================
+function buildSkyTraffic(ctx) {
+  var THREE_ = ctx && ctx.THREE, scene = ctx && ctx.scene;
+  if (!THREE_ || !scene) return;
+  var rand = _cityRng(ctx, 0x5ca7);
+  var N = 150, lanes = [], i;
+  var COLS = [0xcff6ff, 0xcff6ff, 0x7ff3ff, 0xffffff, 0xff6fd8, 0x9a8bff];
+  for (i = 0; i < N; i++) {
+    var r = 300 + rand() * 800, dir = rand() < 0.5 ? 1 : -1;
+    lanes.push({
+      r: r, ex: 0.72 + rand() * 0.5, y: 200 + rand() * 130,
+      a0: rand() * Math.PI * 2, w: dir * (16 + rand() * 20) / r,   // ~16-36 world units / s
+      bob: rand() * 6.283, c: COLS[(rand() * COLS.length) | 0]
+    });
+  }
+  var mat = new THREE_.MeshBasicMaterial({ color: 0xffffff });
+  mat.toneMapped = false;
+  var mesh = new THREE_.InstancedMesh(new THREE_.BoxGeometry(1, 1, 1), mat, N);
+  mesh.name = 'skyTraffic'; mesh.frustumCulled = false;
+  var o = new THREE_.Object3D(), col = new THREE_.Color();
+  for (i = 0; i < N; i++) mesh.setColorAt(i, col.setHex(lanes[i].c));
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  scene.add(mesh);
+  var tt = 0, glow = 1.2;
+  function step(t, dt) {
+    if (!ctx.RM) tt += (dt || 0.016);
+    var night = (typeof ctx.night === 'function') && ctx.night();
+    glow += ((night ? 2.8 : 1.15) - glow) * Math.min(1, (dt || 0.016) * 3);
+    mat.color.setScalar(glow);
+    for (var k = 0; k < N; k++) {
+      var L = lanes[k], a = L.a0 + L.w * tt, ca = Math.cos(a), sa = Math.sin(a);
+      var dx = -sa * L.r * L.ex * L.w, dz = ca * L.r * L.w;     // heading along the lane
+      o.position.set(ca * L.r * L.ex, L.y + Math.sin(tt * 0.6 + L.bob) * 2.5, sa * L.r);
+      o.rotation.set(0, Math.atan2(dx, dz), 0);
+      o.scale.set(1.5, 0.9, 7.5);
+      o.updateMatrix();
+      mesh.setMatrixAt(k, o.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+  step(0, 0);
+  if (ctx.updates) ctx.updates.push(step);
+}
+
 function initCity3D() {
   var canvas = document.getElementById('city');
   if (!canvas || typeof THREE === 'undefined') return;
@@ -5181,6 +5381,7 @@ function initCity3D() {
     var ctx = {
       THREE: THREE, scene: scene, renderer: renderer, camera: null,
       F: 15, seed: 20260720,
+      future: !!__env.future,
       worldSize: 2800, worldRadius: 1400,   // larger sprawl; plane + sky scale from these
       width: innerWidth, height: innerHeight,
       world: {}, plan: null, updates: [],
@@ -5190,6 +5391,7 @@ function initCity3D() {
       dread: function () { return ctx.state.dread; }
     };
 
+    __CITY_FUTURE = !!ctx.future;   // the texture makers read this (ribbon glazing)
     // Build order matters: plan -> ground (paints from the original shapes) ->
     // buildings (sets beaconSpots) -> adapter -> street life (consumes both) ->
     // sky (reads plan.sun for its light direction) -> tower -> camera rig.
@@ -5199,6 +5401,7 @@ function initCity3D() {
     buildBuildings(ctx);
     _adaptPlanForStreetLife(ctx);
     buildStreetLife(ctx);
+    if (ctx.future) buildSkyTraffic(ctx);   // flying traffic lanes above the skyline
     buildEnvirons(ctx);              // ocean + river + forest/hills/sprawl horizon
     buildAirport(ctx);               // lit field past the sprawl, one departure every ~12s
     var sky = buildSky(ctx);
@@ -5574,6 +5777,7 @@ self.onmessage = function (e) {
     __canvas = d.canvas;
     __env.w = d.w; __env.h = d.h; __env.dpr = d.dpr;
     __env.night = d.night; __env.dread = d.dread; __env.boardGeo = d.boardGeo; __env.bloom = d.bloom;
+    __env.future = !!d.future;   // Glass theme: build the futuristic city (see FUTURE notes below)
     if (d.fps != null) __env.fps = d.fps;
     try { __canvas.style = {}; } catch (e2) {}
     // The backdrop fades in by adding class 'on' to the canvas; forward that to the real element.
