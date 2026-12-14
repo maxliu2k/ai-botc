@@ -2526,8 +2526,9 @@ _INDEX_HTML = r"""<!doctype html>
     box-shadow:0 8px 22px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.6), inset 0 -1px 0 rgba(255,255,255,.08); }
   body.lg .token.align-good{ border-color:rgba(255,255,255,.42); box-shadow:0 0 0 2.5px var(--good), 0 8px 22px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.6); }
   body.lg .token.align-evil{ border-color:rgba(255,255,255,.42); box-shadow:0 0 0 2.5px var(--evil), 0 8px 22px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.6); }
-  /* The symbol as a monochrome glyph (the art's shapes, in white), like an SF Symbol. */
-  body.lg .token .ic, body.lg .rtok .rtic{ filter:grayscale(1) brightness(2.6) contrast(1.15) drop-shadow(0 1px 1.5px rgba(0,0,0,.45)); opacity:.94; }
+  /* The character art keeps its colour (blue for good, red for evil); a lift and a soft shadow keep
+     it crisp on the frosted disc. */
+  body.lg .token .ic, body.lg .rtok .rtic{ filter:brightness(1.12) saturate(1.08) drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
   body.lg .token .curve text{ fill:rgba(255,255,255,.92) !important; stroke:none; font-family:var(--sans) !important; font-weight:600 !important; letter-spacing:1.1px; }
   /* Dead: the disc goes dark, the glyph fades; purple once the ghost vote is spent. */
   body.lg .token .dead-veil{ background:rgba(12,12,16,.62); }
