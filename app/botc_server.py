@@ -2569,8 +2569,14 @@ _INDEX_HTML = r"""<!doctype html>
   body.lg #ticks .tick{ fill:rgba(255,255,255,.28); } body.lg #ticks .tick.maj{ fill:rgba(255,255,255,.75); }
   body.lg #hands .hand{ fill:#f5f5f7; stroke:none; }
   body.lg #hands .hand-second, body.lg #hands .hand-nominator, body.lg #hands .hand-nominee{ fill:#f5f5f7; stroke:none; opacity:1; }   /* all white: told apart by length */
-  body.lg #hands .hand-pivot{ fill:#f5f5f7; stroke:rgba(0,0,0,.35); stroke-width:1; }
-  body.lg #hands .hand, body.lg #hands .hand-pivot{ filter:drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+  /* Modern hands (the CSS d property swaps the path; other browsers keep the ornate shape): slim
+     tapered hour/minute hands with rounded tips and short tails, a hairline second hand, and a plain
+     white cap over the crossing — no outline ring (it cut a dark circle through the white hands)
+     and no shadows. */
+  body.lg #hands .hand-nominator, body.lg #hands .hand-nominee{ d:path('M -10,-2.4 L 92,-1.5 Q 100,0 92,1.5 L -10,2.4 Q -13,0 -10,-2.4 Z'); }
+  body.lg #hands .hand-second{ d:path('M -18,-0.9 L 100,-0.5 L 100,0.5 L -18,0.9 Z'); }
+  body.lg #hands .hand-pivot{ fill:#f5f5f7; stroke:none; r:5px; }
+  body.lg #hands .hand, body.lg #hands .hand-pivot{ filter:none !important; }
   /* -- Side panels: floating glass sidebars, inset from the window edge with rounded corners. -- */
   body.lg #logcol{ top:10px; bottom:10px; left:10px; border-radius:22px; overflow:hidden; }
   body.lg #ref{ top:10px; bottom:10px; right:10px; border-radius:22px; overflow:hidden; }

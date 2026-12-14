@@ -5463,13 +5463,28 @@ function buildSkyTraffic(ctx) {
 
 function initCity3D() {
   var canvas = document.getElementById('city');
+  var __present = null, __renderCanvas = null;   // see BUFFERED BACKDROP below
   if (!canvas || typeof THREE === 'undefined') return;
   var renderer = null;
   try {
     // With bloom on, the only draw that reaches the default framebuffer is the composite
     // quad - nothing to antialias, so this buffer would be allocated and resolved every
     // frame for no reason. The plain-render fallback does need it.
-    renderer = new THREE.WebGLRenderer({ canvas: canvas, alpha: true, antialias: !__env.bloom });
+    // BUFFERED BACKDROP. Nothing interacts with the city — the camera path, traffic and sky are all
+    // functions of time — so frames can be rendered AHEAD and shown on schedule. The renderer draws
+    // into a private OffscreenCanvas; each finished frame becomes an ImageBitmap in a short queue,
+    // and the visible canvas (a 'bitmaprenderer') is handed the frame that is due. A slow frame in
+    // here (a shader compile, a GC pause, the dawn shadow re-bake) is then absorbed by the queue
+    // instead of showing as a stutter. Falls back to drawing straight to the visible canvas.
+    try {
+      if (typeof OffscreenCanvas !== 'undefined' && canvas && canvas.getContext) {
+        var rc = new OffscreenCanvas(Math.max(1, innerWidth | 0), Math.max(1, innerHeight | 0));
+        rc.style = {};                                   // three writes canvas.style on resize
+        var bctx = canvas.getContext('bitmaprenderer');
+        if (bctx) { __present = bctx; __renderCanvas = rc; }
+      }
+    } catch (eB) { __present = null; __renderCanvas = null; }
+    renderer = new THREE.WebGLRenderer({ canvas: __renderCanvas || canvas, alpha: true, antialias: !__env.bloom });
   } catch (e) {
     console.error('city: WebGL unavailable — backdrop disabled, board unaffected', e);
     return;
@@ -5598,6 +5613,7 @@ function initCity3D() {
           });
           HW = Math.max(1, (w / BLUR_DOWN) | 0); HH = Math.max(1, (h / BLUR_DOWN) | 0);
           if (brightMat) brightMat.uniforms.uTexel.value.set(1 / w, 1 / h);
+          if (compMat) compMat.uniforms.uRes.value.set(1 / w, 1 / h);
           var o = { type: HF, depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter };
           rtA = new THREE.WebGLRenderTarget(HW, HH, o);
           rtB = new THREE.WebGLRenderTarget(HW, HH, o);
@@ -5635,9 +5651,10 @@ function initCity3D() {
         });
         var compMat = new THREE.ShaderMaterial({
           toneMapped: false, depthTest: false, depthWrite: false,
-          uniforms: { tScene: { value: null }, tBloom: { value: null }, uStrength: { value: 0.6 }, uExposure: { value: 1.15 } },
+          uniforms: { tScene: { value: null }, tBloom: { value: null }, uStrength: { value: 0.6 }, uExposure: { value: 1.15 },
+                      uRes: { value: new THREE.Vector2(1 / 1024, 1 / 1024) } },
           vertexShader: VERT,
-          fragmentShader: 'uniform sampler2D tScene;uniform sampler2D tBloom;uniform float uStrength;uniform float uExposure;varying vec2 vUv;'
+          fragmentShader: 'uniform sampler2D tScene;uniform sampler2D tBloom;uniform float uStrength;uniform float uExposure;uniform vec2 uRes;varying vec2 vUv;'
             // Three.js ACESFilmicToneMapping, replicated exactly (incl. the /0.6
             // exposure scale) so the graded look matches the direct-render path.
             + 'vec3 rrt(vec3 v){vec3 a=v*(v+0.0245786)-0.000090537;vec3 b=v*(0.983729*v+0.4329510)+0.238081;return a/b;}'
@@ -5646,10 +5663,27 @@ function initCity3D() {
             + 'mat3 mo=mat3(1.60475,-0.10208,-0.00327,-0.53108,1.10813,-0.07276,-0.07367,-0.00605,1.07602);'
             + 'color=mi*color;color=rrt(color);color=mo*color;return clamp(color,0.0,1.0);}'
             + 'vec3 l2s(vec3 c){return mix(1.055*pow(max(c,0.0),vec3(0.41666))-0.055,c*12.92,step(c,vec3(0.0031308)));}'
-            + 'void main(){vec3 sc=texture2D(tScene,vUv).rgb;vec3 bl=texture2D(tBloom,vUv).rgb;'
-            // A soft vignette (linear, after the tonemap): the eye settles on the centre of the
-            // frame, where the board sits, and the edges recede a touch — a lens, not a frame.
-            + 'vec3 c=aces(sc+bl*uStrength);float vg=smoothstep(0.95,0.25,length((vUv-0.5)*vec2(1.15,1.0)));'
+            // FXAA (Lottes' classic, as in the three.js examples) on the tonemapped image: where the
+            // four diagonal neighbours show a high-contrast edge, blend two-to-four samples ALONG it.
+            // It softens the hard stair-steps on building edges, window frames and the glow lines
+            // that 2x MSAA leaves, for a handful of texture reads per pixel, inside the pass that
+            // already runs (no extra target).
+            + 'vec3 tm(vec2 uv){return aces(texture2D(tScene,uv).rgb+texture2D(tBloom,uv).rgb*uStrength);}'
+            + 'float lu(vec3 c){return dot(c,vec3(0.299,0.587,0.114));}'
+            + 'void main(){vec2 px=uRes;vec3 cM=tm(vUv);'
+            + 'vec3 cNW=tm(vUv+vec2(-1.0,-1.0)*px),cNE=tm(vUv+vec2(1.0,-1.0)*px),cSW=tm(vUv+vec2(-1.0,1.0)*px),cSE=tm(vUv+vec2(1.0,1.0)*px);'
+            + 'float lM=lu(cM),lNW=lu(cNW),lNE=lu(cNE),lSW=lu(cSW),lSE=lu(cSE);'
+            + 'float lMin=min(lM,min(min(lNW,lNE),min(lSW,lSE))),lMax=max(lM,max(max(lNW,lNE),max(lSW,lSE)));'
+            + 'vec3 c=cM;'
+            + 'if(lMax-lMin>max(0.0312,lMax*0.125)){'
+            + 'vec2 dir=vec2(-((lNW+lNE)-(lSW+lSE)),((lNW+lSW)-(lNE+lSE)));'
+            + 'float red=max((lNW+lNE+lSW+lSE)*0.03125,1.0/128.0);'
+            + 'dir=clamp(dir*(1.0/(min(abs(dir.x),abs(dir.y))+red)),-8.0,8.0)*px;'
+            + 'vec3 rA=0.5*(tm(vUv+dir*(1.0/3.0-0.5))+tm(vUv+dir*(2.0/3.0-0.5)));'
+            + 'vec3 rB=rA*0.5+0.25*(tm(vUv-dir*0.5)+tm(vUv+dir*0.5));'
+            + 'float lB=lu(rB);c=(lB<lMin||lB>lMax)?rA:rB;}'
+            // A soft vignette (after the tonemap): the eye settles on the centre, where the board is.
+            + 'float vg=smoothstep(0.95,0.25,length((vUv-0.5)*vec2(1.15,1.0)));'
             + 'c*=mix(0.80,1.0,vg);gl_FragColor=vec4(l2s(c),1.0);}'
         });
         /* Device pixels, not CSS pixels. The scene renders into rtScene and is only
@@ -5756,7 +5790,7 @@ function initCity3D() {
       sky.update(dt, ctx.state);
       if (bloom && bloom.ok && bloomOn) { bloom.render(); }
       else { renderer.setRenderTarget(null); renderer.render(scene, ctx.camera); }
-      if (!shown) { shown = true; canvas.classList.add('on'); }
+      if (!shown && !__present) { shown = true; canvas.classList.add('on'); }
     }
 
     // Cap the backdrop at ~15fps. The 2D game board (tokens, bubbles, streaming
@@ -5777,10 +5811,47 @@ function initCity3D() {
     self.__setBackdropFps = function (n) {
       BACKDROP_FPS = Math.max(0, +n || 0); FRAME_MS = 1000 / Math.max(1, BACKDROP_FPS); last = 0;
     };
+    // The buffered loop (see BUFFERED BACKDROP): keep AHEAD frames rendered, stamped with their
+    // simulation time; every tick, show the newest one that is due on the real clock. Production
+    // runs at fixed steps of 1/fps, up to two frames a tick while the queue refills. If it ever
+    // falls behind the display clock it jumps ahead in one step rather than drifting later.
+    var AHEAD = 3, queue = [], prodClock = 0, dispClock = 0, presented = 0, lastErr = null;
+    self.__bufState = function () {
+      return { buffered: !!__present, queue: queue.length, prodClock: +prodClock.toFixed(3), dispClock: +dispClock.toFixed(3),
+               presented: presented, shown: shown, dead: dead, errs: errs, lastErr: lastErr, fps: BACKDROP_FPS };
+    };
+    function bufferedTick(ts) {
+      var dtReal = last ? Math.min(0.25, (ts - last) / 1000) : 0;
+      last = ts;
+      dispClock += dtReal;
+      var due = null;
+      while (queue.length && queue[0].t <= dispClock + 1e-4) { if (due) due.bmp.close(); due = queue.shift(); }
+      if (due) {
+        __present.transferFromImageBitmap(due.bmp); presented++;
+        if (!shown) { shown = true; canvas.classList.add('on'); }
+      }
+      var fdt = 1 / Math.max(1, BACKDROP_FPS);
+      for (var k = 0; k < 2 && queue.length < AHEAD; k++) {
+        var stepDt = fdt;
+        if (prodClock + fdt < dispClock) stepDt = dispClock - prodClock + fdt;   // fell behind: catch up
+        prodClock += stepDt;
+        step(stepDt);
+        queue.push({ t: prodClock, bmp: __renderCanvas.transferToImageBitmap() });
+        if (BACKDROP_FPS <= 0) break;                    // paused: one frame is all it needs
+      }
+    }
     (function tick(ts) {
       requestAnimationFrame(tick);
       // Paused still draws the first frame, so the city is there, just still.
       if (dead || document.hidden || (BACKDROP_FPS <= 0 && shown)) { last = 0; return; }
+      if (__present) {
+        try { bufferedTick(ts); errs = 0; }
+        catch (e) {
+          errs += 1; lastErr = String((e && e.stack) || e).slice(0, 400);
+          if (errs >= 5) { dead = true; console.error('city: 5 consecutive frame failures — backdrop stopped, board unaffected', e); }
+        }
+        return;
+      }
       if (ts - lastFrame < FRAME_MS - 4) return;         // frame-rate cap
       lastFrame = ts;
       var dt = last ? (ts - last) / 1000 : 0.016;
@@ -6055,6 +6126,8 @@ self.onmessage = function (e) {
     var meanS = scores.reduce(function (a, b) { return a + b; }, 0) / scores.length;
     self.postMessage({ type: 'flickerprobe', mean: +(meanS * 100).toFixed(3), p90: +(scores[(scores.length * 0.9) | 0] * 100).toFixed(3),
                        p99: +(scores[(scores.length * 0.99) | 0] * 100).toFixed(3), tiles: nT, frames: framesF.length });
+  } else if (d.type === 'bufprobe') {
+    self.postMessage({ type: 'bufprobe', state: self.__bufState ? self.__bufState() : null });
   } else if (d.type === 'fpsprobe') {
     self.postMessage({ type: 'fpsprobe', frames: self.__frameCount ? self.__frameCount() : -1,
                        hidden: __env.hidden, now: performance.now() });
