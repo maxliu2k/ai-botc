@@ -2594,6 +2594,38 @@ _INDEX_HTML = r"""<!doctype html>
   body.lg #rcolToggle{ right:280px; } body.lg.rcol-collapsed #rcolToggle{ right:8px; }
   body.lg.lcol-collapsed #logcol{ transform:translateX(calc(-100% - 14px)); }
   body.lg.rcol-collapsed #ref{ transform:translateX(calc(100% + 14px)); }
+
+  /* -- Header clear of the floating right sidebar (it used to sit 262px in, flush with the old
+        edge-to-edge panel, so the gear touched the glass panel). -- */
+  body.lg:not(.rcol-collapsed) header{ right:290px; }
+  body.lg:not(.rcol-collapsed) #settingsPanel{ right:302px; }
+  /* -- The last of the old maroon: scrollbars, selects, menus, chat, pickers and odds and ends. -- */
+  body.lg ::-webkit-scrollbar-thumb{ background:rgba(255,255,255,.16); } body.lg ::-webkit-scrollbar-thumb:hover{ background:rgba(255,255,255,.28); }
+  body.lg select{ background:rgba(255,255,255,.07) !important; color:var(--ink) !important; border:1px solid rgba(255,255,255,.16) !important; border-radius:8px !important; }
+  body.lg select option{ background:#1c1c22; color:var(--ink); }
+  body.lg .menu{ background:var(--lg-tint-strong); -webkit-backdrop-filter:blur(26px) saturate(140%); backdrop-filter:blur(26px) saturate(140%);
+    border:1px solid var(--lg-edge); border-radius:14px; box-shadow:inset 0 1px 0 rgba(255,255,255,.16), 0 16px 44px rgba(0,0,0,.5); }
+  body.lg .menu button:hover{ background:rgba(255,255,255,.08); }
+  body.lg #chatHead{ background:rgba(255,255,255,.04); border-bottom-color:rgba(255,255,255,.08); }
+  body.lg #chatInput, body.lg #chatSeatLog{ border-top-color:rgba(255,255,255,.08); }
+  body.lg .seatlog-head{ background:rgba(255,255,255,.04); color:var(--ink-dim); }
+  body.lg .cmsg.st{ background:var(--good); color:#fff; border-color:transparent; }
+  body.lg .cmsg.llm{ background:rgba(255,255,255,.09); border-color:rgba(255,255,255,.08); }
+  body.lg .line{ border-color:rgba(255,255,255,.06); }
+  body.lg .nrow{ border-color:rgba(255,255,255,.06); }
+  body.lg .talkturn-line:hover{ background:rgba(255,255,255,.06); }
+  body.lg .think{ background:rgba(28,28,34,.66); border-color:rgba(255,255,255,.12); }
+  body.lg .hub .bluff, body.lg #daybox{ background:rgba(28,28,34,.62); border-color:rgba(255,255,255,.12); }
+  body.lg #phasehold{ background:rgba(28,28,34,.72); border-color:rgba(255,255,255,.14); }
+  body.lg #phasehold .track{ background:rgba(255,255,255,.10); }
+  body.lg .pick{ background:rgba(255,255,255,.05); border-color:rgba(255,255,255,.12); border-radius:999px; }
+  body.lg .pick:hover{ border-color:rgba(255,255,255,.4); }
+  body.lg .pick.sel{ background:rgba(10,132,255,.32); border-color:var(--good); }
+  body.lg .preset{ background:rgba(255,255,255,.06); border-color:rgba(255,255,255,.14); color:var(--ink); }
+  body.lg .preset.on{ background:rgba(10,132,255,.28); border-color:var(--good); color:#fff; }
+  body.lg .stepper button{ background:rgba(255,255,255,.08); border-color:rgba(255,255,255,.14); color:var(--ink); border-radius:999px; }
+  body.lg .panel .nb{ background:rgba(255,255,255,.07); border-color:rgba(255,255,255,.14); border-radius:999px; }
+  body.lg .panel hr{ border-color:rgba(255,255,255,.1) !important; }
   /* Header capsules and sheets pick up the neutral palette too. */
   body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn){ color:var(--ink); }
   body.lg #ttsBtn.on{ color:#fff; box-shadow:inset 0 1px 0 rgba(255,255,255,.30), 0 0 0 1.5px var(--good), 0 6px 22px rgba(0,0,0,.40); }
@@ -4792,7 +4824,14 @@ chatTextEl.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!e.shiftKey){ e.p
 // ---- Storyteller posts to the public log (narrator voice) ----
 const stpubTextEl=$('#stpubText');
 // The compose box grows with its content (to a cap) instead of scrolling inside one line.
-function stpubAutosize(){ stpubTextEl.style.height='auto'; stpubTextEl.style.height=Math.min(stpubTextEl.scrollHeight,132)+'px'; }
+// The box is border-box, so scrollHeight (content + padding) is its border short: setting height to
+// it left the text 2px taller than the box and showed a scrollbar on a single line. Add the border
+// back, and only allow scrolling once it has hit its cap.
+function stpubAutosize(){
+  const el=stpubTextEl; el.style.height='auto';
+  const want=el.scrollHeight+(el.offsetHeight-el.clientHeight)+1;   // +1: fractional borders round (0.8px at 125%)
+  el.style.height=Math.min(want,132)+'px'; el.style.overflowY = want>132 ? 'auto' : 'hidden';
+}
 stpubTextEl.addEventListener('input', stpubAutosize);
 async function sendStPublic(){
   const t=stpubTextEl.value.trim(); if(!t) return;

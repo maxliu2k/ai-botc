@@ -1236,6 +1236,60 @@ function _lineAA(mat, ctx) {
   return mat;
 }
 
+// Light lines drawn as ANTI-ALIASED GLOW instead of solid boxes. A solid bar's edge is a hard step,
+// and a bar a pixel or two wide flips whole pixels on and off as the camera orbits — which the
+// bloom's threshold then turns into strobing (measured with the 'flickerprobe' message: the lines
+// more than doubled the frame's flicker). Here each bar is widened in the vertex shader to a band
+// several pixels across (and at least 2.5x its own width up close), and the fragment shader paints
+// a smooth profile across it: a core with a soft edge whose width never drops below ~1 px, plus a
+// faint halo, with the core's height scaled so a far, sub-pixel line gives off the light its real
+// width would. A smooth profile has no edge to alias, so neither the line nor its bloom can pop.
+// Drawn additively, depth-tested but not depth-writing, so buildings still hide them.
+function _glowLine(mat, ctx) {
+  mat.transparent = true; mat.depthWrite = false; mat.blending = THREE.AdditiveBlending;
+  var uPix = { value: 0.0015 };
+  mat.onBeforeCompile = function (sh) {
+    sh.uniforms.uLinePix = uPix;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uLinePix;\nvarying vec3 vLLocal;\nvarying vec3 vLNorm;\nvarying vec3 vLThin;\nvarying float vLHalfPx;\nvarying float vLPhysHalfPx;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n{\n'
+        + '  vec3 sc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));\n'
+        + '  vec3 thin = vec3(step(sc.x, 3.0), step(sc.y, 3.0), step(sc.z, 3.0));\n'
+        + '  float physW = min(min(mix(1e4, sc.x, thin.x), mix(1e4, sc.y, thin.y)), mix(1e4, sc.z, thin.z));\n'
+        + '  vec3 cw = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;\n'
+        + '  float pix = max(1e-5, distance(cameraPosition, cw) * uLinePix);\n'
+        + '  float wideW = max(physW * 2.5, pix * 7.0);\n'
+        + '  transformed *= mix(vec3(1.0), vec3(wideW) / sc, thin);\n'
+        + '  vLLocal = position; vLNorm = normal; vLThin = thin;\n'
+        + '  vLHalfPx = 0.5 * wideW / pix; vLPhysHalfPx = 0.5 * physW / pix;\n}');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLLocal;\nvarying vec3 vLNorm;\nvarying vec3 vLThin;\nvarying float vLHalfPx;\nvarying float vLPhysHalfPx;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\n{\n'
+        + '  vec3 aL = abs(vLLocal) * 2.0 * vLThin;\n'
+        + '  aL *= vec3(1.0) - step(vec3(0.5), abs(vLNorm));\n'          // drop the axis this face is perpendicular to
+        + '  float dpx = max(max(aL.x, aL.y), aL.z) * vLHalfPx;\n'       // pixels from the line's axis
+        + '  float sig = max(vLPhysHalfPx, 0.9);\n'
+        + '  float amp = min(1.0, vLPhysHalfPx / sig + 0.12);\n'          // a far, thin line is dimmer, not thinner
+        + '  float core = exp(-(dpx * dpx) / (sig * sig)) * amp;\n'
+        + '  float halo = 0.42 * amp * exp(-(dpx * dpx) / (5.0 * sig * sig + 5.0));\n'   // the line's own glow
+        + '  diffuseColor.rgb *= core + halo;\n}');
+  };
+  mat.customProgramCacheKey = function () { return 'glowline'; };
+  if (ctx) {
+    if (!ctx._lineAAU) {
+      ctx._lineAAU = [];
+      if (ctx.updates) ctx.updates.push(function () {
+        var cam = ctx.camera, r = ctx.renderer; if (!cam || !r) return;
+        var h = (r.domElement && r.domElement.height) || 1;
+        var v = 2 * Math.tan(cam.fov * Math.PI / 360) / h;
+        for (var q = 0; q < ctx._lineAAU.length; q++) ctx._lineAAU[q].value = v;
+      });
+    }
+    ctx._lineAAU.push(uPix);
+  }
+  return mat;
+}
+
 // Window tiling from the world transform (see above). mode 'box': a unit box (fillers, landmark
 // boxes) — each face's width is the length of the local axis it spans, after scaling. mode 'poly':
 // a CylinderGeometry/LatheGeometry of `seg` sides and local max radius rLocal — bays come in whole
@@ -2543,7 +2597,7 @@ function buildBuildings(ctx) {
     }
     edgeMat = new THREE_.MeshBasicMaterial({ color: 0xffffff });
     edgeMat.toneMapped = false;                         // HDR values feed the bloom at night
-    _lineAA(edgeMat, ctx);                              // never sub-pixel: no shimmer, no strobing bloom
+    _glowLine(edgeMat, ctx);                            // anti-aliased glow: no shimmer, no strobing bloom
     padMat = new THREE_.MeshBasicMaterial({ color: 0xffffff }); padMat.toneMapped = false;   // flat rings: no widening
     if (bars.length) {
       var eBars = new THREE_.InstancedMesh(boxGeo, edgeMat, bars.length);
@@ -2774,7 +2828,11 @@ function buildBuildings(ctx) {
     cur.neon += (tneon - cur.neon) * kk;
     cur.facade += (tfac - cur.facade) * kk;
     cur.refl += (trefl - cur.refl) * kk;
-    cur.edge += ((night ? 2.4 : 0.85) * (1 - dread * 0.3) - cur.edge) * kk;   // FUTURE light lines: crisp by day, glowing by night
+    // FUTURE light lines: crisp by day, glowing by night. Kept just UNDER the bloom threshold (0.9):
+    // the lines draw their own smooth halo (_glowLine), and a thin line fed into the bloom's
+    // quarter-size bright pass straddled its blocks differently every frame and strobed (measured:
+    // the bloom on the lines was most of the city's flicker).
+    cur.edge += ((night ? 0.86 : 0.7) * (1 - dread * 0.3) - cur.edge) * kk;
     if (edgeMat) edgeMat.color.setScalar(cur.edge);
     if (padMat) padMat.color.setScalar(cur.edge * 0.8);
     if (beaconMat) {   // a slow aviation blink: on for ~0.35 s every 1.6 s
@@ -5375,7 +5433,7 @@ function buildSkyTraffic(ctx) {
   }
   var mat = new THREE_.MeshBasicMaterial({ color: 0xffffff });
   mat.toneMapped = false;
-  _lineAA(mat, ctx);
+  _glowLine(mat, ctx);
   var mesh = new THREE_.InstancedMesh(new THREE_.BoxGeometry(1, 1, 1), mat, N);
   mesh.name = 'skyTraffic'; mesh.frustumCulled = false;
   var o = new THREE_.Object3D(), col = new THREE_.Color();
@@ -5553,11 +5611,14 @@ function initCity3D() {
           vertexShader: VERT,
           // The bright pass writes a quarter-size target, so each output texel stands for a 4x4 block
           // of the scene. One bilinear tap only saw the middle 2x2 of it: a thin bright line fell
-          // between taps one frame and on one the next, and the bloom strobed. Four taps, one per
-          // 2x2 quadrant, average the whole block.
+          // between taps one frame and on one the next, and the bloom strobed (see the tent below).
           fragmentShader: 'uniform sampler2D tDiffuse;uniform float uThreshold;uniform vec2 uTexel;varying vec2 vUv;'
-            + 'void main(){vec3 c=0.25*(texture2D(tDiffuse,vUv+uTexel*vec2(-1.0,-1.0)).rgb+texture2D(tDiffuse,vUv+uTexel*vec2(1.0,-1.0)).rgb'
-            + '+texture2D(tDiffuse,vUv+uTexel*vec2(-1.0,1.0)).rgb+texture2D(tDiffuse,vUv+uTexel*vec2(1.0,1.0)).rgb);'
+            // A 9-tap tent (1-2-1 x 1-2-1, taps two texels apart, each a bilinear 2x2) over ~6x6 texels:
+            // a box filter of the 4x4 block still let a thin bright feature alias as it slid across
+            // block boundaries; the tent band-limits it, so the bloom input moves smoothly.
+            + 'vec3 tp(vec2 o){return texture2D(tDiffuse,vUv+uTexel*o).rgb;}'
+            + 'void main(){vec3 c=(tp(vec2(-2.0,-2.0))+tp(vec2(2.0,-2.0))+tp(vec2(-2.0,2.0))+tp(vec2(2.0,2.0))'
+            + '+2.0*(tp(vec2(0.0,-2.0))+tp(vec2(0.0,2.0))+tp(vec2(-2.0,0.0))+tp(vec2(2.0,0.0)))+4.0*tp(vec2(0.0)))/16.0;'
             + 'float l=dot(c,vec3(0.2126,0.7152,0.0722));'
             + 'float k=smoothstep(uThreshold,uThreshold+0.8,l);gl_FragColor=vec4(c*k,1.0);}'
         });
@@ -5954,6 +6015,46 @@ self.onmessage = function (e) {
     for (var k in sets) { vis(sets[k], false); out[k] = timeit(N); vis(sets[k], true); }
     out.recheck = timeit(N);
     self.postMessage({ type: 'bench', ms: out });
+  } else if (d.type === 'flickerprobe') {
+    // Measures strobing. Renders n real frames (the orbit advancing 1/30 s each, bloom and all),
+    // reads each final frame back, sums luminance per 16x16 tile, and scores each tile by its
+    // temporal SECOND difference |L[t+1] - 2L[t] + L[t-1]|: steady motion (a line sliding
+    // smoothly across a tile) scores ~0, popping in and out of the raster scores high. Reported
+    // as the mean over tiles and frames, relative to mean tile luminance, plus the worst decile.
+    // `hide` lists object names to hide for the run, to see what a given layer contributes.
+    var cF = self.__city, rF = cF.renderer, glF = rF.getContext();
+    var WF = glF.drawingBufferWidth, HF = glF.drawingBufferHeight, NF = d.n || 30, TF = 16;
+    var tw = (WF / TF) | 0, th = (HF / TF) | 0, bufF = new Uint8Array(WF * HF * 4), framesF = [];
+    var hidden = [], bloomWasF = cF.bloomOn;
+    if (d.nobloom && cF.setBloom) cF.setBloom(false);
+    cF.scene.traverse(function (o) { if (o.name && (d.hide || []).indexOf(o.name) >= 0 && o.visible) { o.visible = false; hidden.push(o); } });
+    for (var fi = 0; fi < NF + 2; fi++) {
+      cF.step(1 / 30);
+      rF.setRenderTarget(null);
+      glF.readPixels(0, 0, WF, HF, glF.RGBA, glF.UNSIGNED_BYTE, bufF);
+      var tl = new Float32Array(tw * th);
+      for (var yy = 0; yy < th * TF; yy++) {
+        var row = ((yy / TF) | 0) * tw, base = yy * WF * 4;
+        for (var xx = 0; xx < tw * TF; xx++) {
+          var ii = base + xx * 4;
+          tl[row + ((xx / TF) | 0)] += bufF[ii] * 0.2126 + bufF[ii + 1] * 0.7152 + bufF[ii + 2] * 0.0722;
+        }
+      }
+      if (fi >= 2) framesF.push(tl); else if (fi === 1) framesF.push(tl);   // keep from frame 1 on
+    }
+    hidden.forEach(function (o) { o.visible = true; });
+    if (d.nobloom && cF.setBloom) cF.setBloom(bloomWasF);
+    var nT = tw * th, scores = [], meanL = 0, k2, q;
+    for (q = 0; q < nT; q++) meanL += framesF[0][q];
+    meanL = meanL / nT + 1;
+    var perTile = new Float32Array(nT);
+    for (k2 = 1; k2 < framesF.length - 1; k2++)
+      for (q = 0; q < nT; q++) perTile[q] += Math.abs(framesF[k2 + 1][q] - 2 * framesF[k2][q] + framesF[k2 - 1][q]);
+    for (q = 0; q < nT; q++) scores.push(perTile[q] / (framesF.length - 2) / meanL);
+    scores.sort(function (a, b) { return a - b; });
+    var meanS = scores.reduce(function (a, b) { return a + b; }, 0) / scores.length;
+    self.postMessage({ type: 'flickerprobe', mean: +(meanS * 100).toFixed(3), p90: +(scores[(scores.length * 0.9) | 0] * 100).toFixed(3),
+                       p99: +(scores[(scores.length * 0.99) | 0] * 100).toFixed(3), tiles: nT, frames: framesF.length });
   } else if (d.type === 'fpsprobe') {
     self.postMessage({ type: 'fpsprobe', frames: self.__frameCount ? self.__frameCount() : -1,
                        hidden: __env.hidden, now: performance.now() });
