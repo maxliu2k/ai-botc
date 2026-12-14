@@ -2536,9 +2536,21 @@ _INDEX_HTML = r"""<!doctype html>
   body.lg .token .ic, body.lg .rtok .rtic{ filter:brightness(1.12) saturate(1.08) drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
   body.lg .token .curve text{ fill:rgba(255,255,255,.92) !important; stroke:none; font-family:var(--sans) !important; font-weight:600 !important; letter-spacing:1.1px; }
   /* Dead: the disc goes dark, the glyph fades; purple once the ghost vote is spent. */
-  body.lg .token .dead-veil{ background:rgba(12,12,16,.62); }
-  body.lg .token .dead-veil.spent{ background:rgba(88,56,150,.55); }
-  body.lg .seat.dead .token .ic{ opacity:.38; }
+  /* Dead: the whole token turns — the art goes MONOCHROME and the disc smoked, under a dark shroud
+     hanging from the top (the official game's shroud; purple once the ghost vote is spent). All of it
+     lives on the veil element, which sits ABOVE the art here (a backdrop-filter greys what's under
+     it), because the veil is the one thing timed to the flip: it appears at the edge-on instant of a
+     death's flip and leaves at the edge-on instant of a revive's (.reveal / .vanish). The art used to
+     be faded by a rule on the seat's .dead class, which switches the moment the death is recorded —
+     so it went see-through BEFORE the flip got there. The alignment ring stays: the Storyteller still
+     needs to see which side a dead player was on. */
+  body.lg .token .dead-veil{ z-index:3; border-radius:50%; background:rgba(8,8,12,.46);
+    -webkit-backdrop-filter:grayscale(1) brightness(.8); backdrop-filter:grayscale(1) brightness(.8); }
+  body.lg .token .dead-veil::after{ content:''; position:absolute; left:50%; top:-1px; width:38%; height:58%; translate:-50% 0;
+    background:linear-gradient(180deg, rgba(20,20,26,.96), rgba(8,8,12,.94)); box-shadow:0 2px 6px rgba(0,0,0,.5);
+    clip-path:polygon(0 0, 100% 0, 100% 78%, 50% 100%, 0 78%); }
+  body.lg .token .dead-veil.spent{ background:rgba(40,24,72,.42); }
+  body.lg .token .dead-veil.spent::after{ background:linear-gradient(180deg, rgba(120,80,196,.96), rgba(78,46,140,.94)); }
   body.lg .token.empty{ background:rgba(255,255,255,.05); border:1.5px dashed rgba(255,255,255,.32); box-shadow:none; }
   body.lg #bluffbar .token.empty .plus{ color:rgba(255,255,255,.7); font-family:var(--sans); font-weight:300; }
   body.lg .token.facedown .back{ color:rgba(255,255,255,.75); }
