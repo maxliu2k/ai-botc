@@ -2437,6 +2437,13 @@ _INDEX_HTML = r"""<!doctype html>
   .bagpanel .token.flying{ z-index:20; }
   .bagtray{ position:relative; }
   .bagtray.needsdrunk::after{ content:'Needs a Drunk'; position:absolute; top:-9px; right:12px; background:#3a1a0a; color:var(--gold); border:1px solid var(--gold-dim); border-radius:8px; padding:1px 8px; font:700 10px var(--sans); letter-spacing:.5px; }
+  /* Token pickers (demon bluffs): the bag's round tokens, but in full colour, since here every one
+     is a live choice; what can't be chosen is greyed (its title says why). */
+  .panel.tokpanel{ width:800px; }
+  .tokpanel .token{ position:relative; top:auto; left:auto; --sc:.9; transform:none; cursor:pointer; transition:translate .15s, box-shadow .15s; }
+  .picktoks{ display:flex; flex-wrap:wrap; gap:10px; padding:6px 2px 6px; }
+  .tokpanel .token:not(.off):hover{ translate:0 -2px; box-shadow:0 0 0 3px var(--gold), 0 6px 14px rgba(0,0,0,.7); }
+  .tokpanel .token.off{ opacity:.22; filter:grayscale(1); cursor:not-allowed; }
   .bagfoot{ margin-top:12px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; } .bagfoot .bagstate{ margin-left:8px; }
   .btn:disabled{ opacity:.45; cursor:default; }
   #refbody .nrow.wake{ cursor:pointer; } #refbody .nrow.wake:hover{ background:rgba(215,178,105,.06); }
@@ -3133,7 +3140,8 @@ bluffbarEl.addEventListener('click',e=>{ const b=e.target.closest('[data-bluff]'
   const inPlay=charsInPlay(), taken=new Set(bluffs.filter(Boolean));
   pickRole('Set demon bluff '+(i+1),
     cid=>{ const arr=bluffs.slice(); arr[i]=cid; op({op:'set_bluffs',bluffs:arr.filter(Boolean)}); },
-    r=> r.team==='minion' || r.team==='demon' || inPlay.has(r.id) || taken.has(r.id)); });
+    r=> (r.team==='minion' || r.team==='demon') ? 'evil' : inPlay.has(r.id) ? 'in play' : taken.has(r.id) ? 'already a bluff' : false,
+    null, {tokens:true}); });
 const MODELS=['Red','Orange','Yellow','Green','Cyan','Blue','Purple','Magenta','GPT-6.2 Sol','GPT-6.1 Terra','Claude Sonnet 5.5','Claude Opus 5.5','Claude Fable 5.2','Gemini 3.8 Flash','Gemini 3.1 Pro (Preview)','DeepSeek V4 Pro 0813','Kimi K3.1 Pro','Muse Spark 1.3','GLM 5.3','Grok 4.7','GPT-6.2 Astra','Muse Wonder','Qwen4 Max'];
 // Default: the 8 rainbow seats (the cheap rainbow model). The ST can change seats/count, or
 // pick a preset lineup, in the seat manager (key 1).
@@ -4547,7 +4555,28 @@ overlay.onclick=e=>{ if(e.target===overlay) closeOverlay(); };
 // `disable` is optional: a predicate over the script row. Disabled entries grey out and go dead —
 // they keep their slot so the script still reads as the script, they just can't be chosen.
 // `extra` is optional: {html, onClick} for a control above the list (used for the alignment flip).
-function pickRole(title, cb, disable, extra){
+// disable(r) -> falsy (choosable), true, or a short reason string (shown in the token's title).
+// opts.tokens: round tokens like the bag builder instead of the button list; a team with nothing
+// choosable is left out entirely (for a bluff that's all of evil — rows of grey are just noise).
+function pickRole(title, cb, disable, extra, opts){
+  if(opts&&opts.tokens){
+    overlay.innerHTML=`<div class="panel tokpanel"><h3>${esc(title)}</h3>${extra?extra.html:''}`+TEAMS.map(t=>{
+      const rows=refData.script.filter(r=>r.team===t);
+      if(!rows.some(r=>!(disable&&disable(r)))) return '';
+      const evil=(t==='minion'||t==='demon');
+      return `<div class="teamhdr" style="color:${TCOL[t]}">${t}</div><div class="picktoks">`+rows.map(r=>{
+        const why=disable&&disable(r), off=!!why;
+        const title=`${r.name}${typeof why==='string'?' — '+why:''}\n\n${r.ability||''}`;
+        return `<div class="token ${evil?'align-evil':'align-good'}${off?' off':''}" data-cid="${r.id}" title="${esc(title)}">`
+          +`<div class="tface"><img class="ic" src="${ICON(r.id)}" alt="" onerror="this.style.display='none'">`
+          +`<svg class="curve" viewBox="0 0 74 74"><defs><path id="pkarc-${r.id}" d="M 3.51,42.88 A 34,34 0 0 0 70.49,42.88"/></defs>`
+          +`<text font-size="9" style="fill:${TXTCOL[t]}"><textPath href="#pkarc-${r.id}" startOffset="50%" text-anchor="middle">${esc(r.name.toUpperCase())}</textPath></text></svg></div></div>`;
+      }).join('')+`</div>`; }).join('')+`</div>`;
+    overlay.classList.add('on');
+    overlay.querySelectorAll('.picktoks .token:not(.off)').forEach(el=>el.onclick=()=>{ closeOverlay(); cb(el.dataset.cid); });
+    if(extra){ const b=overlay.querySelector('[data-extra]'); if(b) b.onclick=()=>{ closeOverlay(); extra.onClick(); }; }
+    return;
+  }
   overlay.innerHTML=`<div class="panel"><h3>${esc(title)}</h3>${extra?extra.html:''}`+TEAMS.map(t=>{ const rows=refData.script.filter(r=>r.team===t); if(!rows.length)return'';
     return `<div class="teamhdr">${t}</div><div class="picker">`+rows.map(r=>{
       const off=!!(disable&&disable(r));
