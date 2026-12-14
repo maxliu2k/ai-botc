@@ -2246,7 +2246,7 @@ _INDEX_HTML = r"""<!doctype html>
      name, alignment border, and deal-spin as the circle tokens), just laid out in a fixed-size row. */
   /* --sc .554 = 41/74: a bluff waiting in the bar is the same size as the reminder token it becomes
      when it goes onto a player, so the move is one object travelling, not a resize. */
-  #bluffbar{ position:absolute; left:18px; bottom:16px; z-index:7; --sc:.554; }
+  #bluffbar{ position:absolute; left:18px; bottom:16px; z-index:7; --sc:.776; }   /* 1.4x the old .554 (41px -> 57px): legible */
   #bluffbar .row{ display:flex; gap:12px; }
   #bluffbar .token{ position:relative; top:auto; left:auto; cursor:pointer; }
   #bluffbar .token:hover{ translate:0 -2px; box-shadow:0 0 0 2px var(--gold), 0 6px 16px rgba(0,0,0,.7), inset 0 1px 2px rgba(255,255,255,.35); }
@@ -2568,8 +2568,7 @@ _INDEX_HTML = r"""<!doctype html>
   body.lg #square::before{ display:none; }
   body.lg #ticks .tick{ fill:rgba(255,255,255,.28); } body.lg #ticks .tick.maj{ fill:rgba(255,255,255,.75); }
   body.lg #hands .hand{ fill:#f5f5f7; stroke:none; }
-  body.lg #hands .hand-second{ fill:var(--good); stroke:none; opacity:.95; }
-  body.lg #hands .hand-nominator{ fill:#ff9f0a; stroke:none; } body.lg #hands .hand-nominee{ fill:var(--evil); stroke:none; }
+  body.lg #hands .hand-second, body.lg #hands .hand-nominator, body.lg #hands .hand-nominee{ fill:#f5f5f7; stroke:none; opacity:1; }   /* all white: told apart by length */
   body.lg #hands .hand-pivot{ fill:#f5f5f7; stroke:rgba(0,0,0,.35); stroke-width:1; }
   body.lg #hands .hand, body.lg #hands .hand-pivot{ filter:drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
   /* -- Side panels: floating glass sidebars, inset from the window edge with rounded corners. -- */
@@ -2584,6 +2583,17 @@ _INDEX_HTML = r"""<!doctype html>
   body.lg .teamhdr{ font-family:var(--sans); letter-spacing:1.4px; border-bottom-color:rgba(255,255,255,.08); }
   body.lg .tab{ color:var(--faint); border-bottom-color:rgba(255,255,255,.06); }
   body.lg .tab.active{ color:var(--ink); }
+  /* The sidebar arrows: small glass capsules just outside each floating panel; a collapsed panel
+     slides fully off screen (the 10px inset used to leave a sliver showing). */
+  body.lg .coltoggle{ width:22px; height:46px; border-radius:999px !important; border:1px solid var(--lg-edge) !important; color:var(--ink); opacity:.85;
+    background:linear-gradient(180deg, rgba(255,255,255,.14), rgba(255,255,255,.03) 50%), var(--lg-tint);
+    -webkit-backdrop-filter:blur(var(--lg-blur)) saturate(var(--lg-sat)); backdrop-filter:blur(var(--lg-blur)) saturate(var(--lg-sat));
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.3), 0 6px 18px rgba(0,0,0,.4); }
+  body.lg .coltoggle:hover{ opacity:1; filter:brightness(1.15); }
+  body.lg #lcolToggle{ left:314px; } body.lg.lcol-collapsed #lcolToggle{ left:8px; }
+  body.lg #rcolToggle{ right:280px; } body.lg.rcol-collapsed #rcolToggle{ right:8px; }
+  body.lg.lcol-collapsed #logcol{ transform:translateX(calc(-100% - 14px)); }
+  body.lg.rcol-collapsed #ref{ transform:translateX(calc(100% + 14px)); }
   /* Header capsules and sheets pick up the neutral palette too. */
   body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn){ color:var(--ink); }
   body.lg #ttsBtn.on{ color:#fff; box-shadow:inset 0 1px 0 rgba(255,255,255,.30), 0 0 0 1.5px var(--good), 0 6px 22px rgba(0,0,0,.40); }
@@ -3418,9 +3428,10 @@ function updateWeather(){
   if(rainInten>0){ rainResize(); if(!rainRAF){ rainLast=0; rainRAF=requestAnimationFrame(rainStep); } }
 }
 
-// Reminder tokens hold a CONSTANT size across board sizes (see .chip / --rsc). 1.0 = the 12-seat
-// baseline, 41px — small enough to tuck under even a big token in a 6-seat game.
-const RSCALE=1.0;
+// Reminder tokens hold a CONSTANT size across board sizes (see .chip / --rsc). 1.0 = 41px, the old
+// size, which read as too small to make out; 1.4 (~57px) is legible and still tucks under a token.
+// layoutCircle derives the reminder queue's spacing from this, so it's the only number to change.
+const RSCALE=1.4;
 // Replace only the seats whose markup changed. The board used to be rebuilt whole on every call —
 // every seat's DOM, style and paint — and a vote's sweep calls this once per seat it passes (15
 // rebuilds a vote at 15 players). A full rebuild also restarted any token animation still in flight

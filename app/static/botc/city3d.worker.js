@@ -1160,190 +1160,184 @@ function _bbMakeCanvas(ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// Filler window texture: C=6 columns x R=8 floor rows on a 96x128 canvas.
-// Dark mullion field, per-window palette picks, brightness jitter, and the
-// occasional fully-dark mechanical floor so tall repeats do not read as a
-// perfect checkerboard. Nearest mag filter keeps windows crisp; mipmaps keep
-// the far field calm.
+// FACADES — one pane layout shared by every map, and windows sized from the world.
+//
+// A facade is a sheet of C=6 bays x R=8 floors. Every map of a building — the window LIGHTS
+// (emissive), the pane relief (normal), the glass/frame gloss (roughness) and the daytime glass
+// (albedo) — is drawn from the same pane rectangles (_facadePane), so a lit window is exactly a
+// window: no light spills across a mullion, and no pane sits dark beside a glow that misses it.
+// (The lights used to be randomly sized blobs with baked halos; the landmarks used an 8-bay light
+// sheet over a 6-bay relief sheet, so their lights ran across the mullions.)
+//
+// How many bays and floors a face gets is worked out in the vertex shader (_bbFacadeUV) from the
+// mesh's FINAL world transform: a whole number of bays ~BAY units wide across each face (each side
+// of a prism), and whole floors F units tall up it. So window proportions stay sane on any
+// building, at any size, scale, rotation or taper. (Before, repeats were whole 6- or 8-bay sheets
+// fixed per material from a bucket median, so a narrow face squeezed six bays into ten units —
+// tall slivers — and landmarks, rescaled to fit their lots after their repeats were set, stretched
+// further.) Roofs and caps get no window lights at all.
 // ---------------------------------------------------------------------------
-// FUTURE (Glass theme) switch for the texture makers below, set by initCity3D before anything is
-// built. Ribbon glazing: each floor is a continuous band of glass lit in runs of cool white, ice
-// blue and violet (no warm lamplight), some floors dark, a few with a cyan accent line — the sleek
-// curtain wall instead of punched office windows. Same grid as the punched sheets, so the facade
-// relief maps still line up by floor.
-var __CITY_FUTURE = false;
-// Windows at true floor scale on EVERY building. Each filler material used to take one texture
-// repeat from its bucket's median size, so buildings much wider, narrower, taller or shorter than
-// the median got stretched or squashed windows (and stepped towers were impossible: every tier
-// would have had its own window size). Each instance now carries its size (uvDims = w, d, height),
-// and the vertex shader repeats the sheet a whole number of times across each face from it: one
-// sheet per 6 bays x 12 units across and 8 floors x F units up, as before, but per face.
-function _bbFloorTrueUV(mat, round) {
-  mat.onBeforeCompile = function (sh) {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 uvDims;')
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\n'
-        + '{ float fw = ' + (round ? '3.14159265 * uvDims.x' : '(abs(normal.x) > 0.5 ? uvDims.y : uvDims.x)') + ';\n'
-        + '  vec2 kk = vec2(max(1.0, floor(fw / 72.0 + 0.5)), max(1.0, floor(uvDims.z / 120.0 + 0.5)));\n'
-        + '#ifdef USE_MAP\n vMapUv *= kk;\n#endif\n'
-        + '#ifdef USE_EMISSIVEMAP\n vEmissiveMapUv *= kk;\n#endif\n'
-        + '#ifdef USE_NORMALMAP\n vNormalMapUv *= kk;\n#endif\n'
-        + '#ifdef USE_ROUGHNESSMAP\n vRoughnessMapUv *= kk;\n#endif\n}');
-  };
-  mat.customProgramCacheKey = function () { return 'fluv|' + (round ? 1 : 0); };
+var __CITY_FUTURE = false;   // set by initCity3D before anything is built
+var _FACADE_BAY = 12;        // target bay width, world units
+var _FACADE_FLOOR = 15;      // floor height, world units (= F)
+// The pane layout per theme: the classic city has punched windows in a stone/spandrel wall; the
+// future city a curtain wall — wide panes, slim mullions, a slab band at each floor.
+function _facadeSpec() {
+  return __CITY_FUTURE
+    ? { C: 6, R: 8, cell: 48, pw: 0.86, ph: 0.70, future: true }
+    : { C: 6, R: 8, cell: 32, pw: 0.62, ph: 0.66, future: false };
 }
-function _bbRibbonTexture(THREE_, makeCanvas, rand, density, C, R, cell) {
-  var W = C * cell, H = R * cell, c = makeCanvas(W, H), g = c.getContext('2d');
-  g.fillStyle = '#04060c'; g.fillRect(0, 0, W, H);
-  var COLS = ['#d8f6ff', '#bfeaff', '#a6dcff', '#e8eeff', '#cfc4ff', '#9ff0ff'];
-  for (var y = 0; y < R; y++) {
-    if (rand() < 0.14) continue;                                   // a dark floor
-    var by = y * cell + cell * 0.30, bh = cell * 0.40, x = 0;
-    while (x < W) {
-      var segW = cell * (1 + ((rand() * 3) | 0));                  // runs of 1-3 bays
-      if (rand() < density + 0.18) {
-        var col = COLS[(rand() * COLS.length) | 0];
-        g.shadowColor = col; g.shadowBlur = cell * 0.35;
-        g.globalAlpha = 0.45 + rand() * 0.5;
-        g.fillStyle = col;
-        g.fillRect(x + 1, by, Math.min(segW, W - x) - 2, bh);
-      }
-      x += segW;
+function _facadePane(spec, x, y) {
+  var w = spec.cell * spec.pw, h = spec.cell * spec.ph;
+  return { x: x * spec.cell + (spec.cell - w) / 2, y: y * spec.cell + (spec.cell - h) / 2, w: w, h: h };
+}
+
+// Thin light lines — the building edges and rings, needles, aviation lights, sky traffic — are often
+// narrower than a pixel at distance. As the camera orbits they drop in and out of the raster, and
+// the bloom turned that into strobing. Each is widened in the vertex shader to at least ~1.6 px on
+// screen along its thin axes, and dimmed by the same factor, so it covers whole pixels steadily
+// while giving off the same light. One updater keeps the pixel size in step with the camera.
+function _lineAA(mat, ctx) {
+  var uPix = { value: 0.0015 };
+  mat.onBeforeCompile = function (sh) {
+    sh.uniforms.uLinePix = uPix;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uLinePix;\nvarying float vLineFade;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n{\n  float lineFade = 1.0;\n'
+        + '#ifdef USE_INSTANCING\n'
+        + '  vec3 sc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));\n'
+        + '  vec3 cw = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;\n'
+        + '  float minW = distance(cameraPosition, cw) * uLinePix * 1.6;\n'
+        + '  vec3 kx = vec3(1.0);\n'
+        + '  if (sc.x < 3.0) kx.x = max(1.0, minW / sc.x);\n'
+        + '  if (sc.y < 3.0) kx.y = max(1.0, minW / sc.y);\n'
+        + '  if (sc.z < 3.0) kx.z = max(1.0, minW / sc.z);\n'
+        + '  transformed *= kx;\n'
+        + '  lineFade = 1.0 / max(max(kx.x, kx.y), kx.z);\n'
+        + '#endif\n'
+        + '  vLineFade = lineFade;\n}');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vLineFade;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= vLineFade;');
+  };
+  mat.customProgramCacheKey = function () { return 'lineaa'; };
+  if (ctx) {
+    if (!ctx._lineAAU) {
+      ctx._lineAAU = [];
+      if (ctx.updates) ctx.updates.push(function () {
+        var cam = ctx.camera, r = ctx.renderer; if (!cam || !r) return;
+        var h = (r.domElement && r.domElement.height) || 1;
+        var v = 2 * Math.tan(cam.fov * Math.PI / 360) / h;          // world size of one pixel at distance 1
+        for (var q = 0; q < ctx._lineAAU.length; q++) ctx._lineAAU[q].value = v;
+      });
     }
-    if (rand() < 0.18) {                                           // a hairline accent along the slab edge
-      g.shadowColor = '#7ff3ff'; g.shadowBlur = cell * 0.2; g.globalAlpha = 0.9; g.fillStyle = '#7ff3ff';
-      g.fillRect(0, y * cell + cell * 0.86, W, Math.max(1, cell * 0.05));
+    ctx._lineAAU.push(uPix);
+  }
+  return mat;
+}
+
+// Window tiling from the world transform (see above). mode 'box': a unit box (fillers, landmark
+// boxes) — each face's width is the length of the local axis it spans, after scaling. mode 'poly':
+// a CylinderGeometry/LatheGeometry of `seg` sides and local max radius rLocal — bays come in whole
+// multiples per side, so every corner lands on a mullion. hLocal: the geometry's own height (1 for
+// the unit shapes, the profile height for a lathe).
+function _bbFacadeUV(mat, o) {
+  o = o || {};
+  var mode = o.mode === 'poly' ? 'poly' : 'box';
+  var uni = { uRLocal: { value: o.rLocal || 0.5 }, uSeg: { value: o.seg || 12 }, uHLocal: { value: o.hLocal || 1 } };
+  var body = '{\n'
+    + '  mat3 FM = mat3(modelMatrix);\n'
+    + '#ifdef USE_INSTANCING\n  FM = FM * mat3(instanceMatrix);\n#endif\n'
+    + '  float wallH = length(FM * vec3(0.0, 1.0, 0.0)) * uHLocal;\n'
+    + '  float floors = max(1.0, floor(wallH / ' + _FACADE_FLOOR.toFixed(1) + ' + 0.5));\n'
+    + (mode === 'box'
+      ? '  vec3 tl = abs(normal.x) > 0.5 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);\n'
+        + '  float bays = max(1.0, floor(length(FM * tl) / ' + _FACADE_BAY.toFixed(1) + ' + 0.5));\n'
+      : '  float side = 2.0 * uRLocal * sin(3.14159265 / uSeg) * length(FM * vec3(1.0, 0.0, 0.0));\n'
+        + '  float bays = uSeg * max(1.0, floor(side / ' + _FACADE_BAY.toFixed(1) + ' + 0.5));\n')
+    + '  vec2 fuv = vec2(uv.x * bays / 6.0, uv.y * floors / 8.0);\n'
+    + '#ifdef USE_MAP\n  vMapUv = fuv;\n#endif\n'
+    + '#ifdef USE_EMISSIVEMAP\n  vEmissiveMapUv = fuv;\n#endif\n'
+    + '#ifdef USE_NORMALMAP\n  vNormalMapUv = fuv;\n#endif\n'
+    + '#ifdef USE_ROUGHNESSMAP\n  vRoughnessMapUv = fuv;\n#endif\n'
+    + '  vFacadeWall = abs(normal.y) < 0.7 ? 1.0 : 0.0;\n'   // roofs and caps: no window lights
+    + '}';
+  mat.onBeforeCompile = function (sh) {
+    sh.uniforms.uRLocal = uni.uRLocal; sh.uniforms.uSeg = uni.uSeg; sh.uniforms.uHLocal = uni.uHLocal;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uRLocal;\nuniform float uSeg;\nuniform float uHLocal;\nvarying float vFacadeWall;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\n' + body);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vFacadeWall;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vFacadeWall;');
+  };
+  mat.customProgramCacheKey = function () { return 'facade|' + mode; };
+  mat.userData.facadeUV = uni;
+}
+
+// Window LIGHTS: each pane either dark or lit, and a lit pane fills exactly its rectangle. Inside
+// it: a ceiling-to-floor falloff, some blinds half drawn, and a dim glow in a few unlit rooms, so
+// the lit windows read as rooms rather than flat stickers. The classic city mixes warm lamplight
+// with cool offices; the future city is cool white / ice blue / violet, lit in runs along each
+// floor (open-plan offices), which gives it its ribbons without breaking the panes. Bloom supplies
+// the glow at night, so nothing is painted outside a pane.
+function _bbWinTexture(THREE_, makeCanvas, rand, pal, density) {
+  var sp = _facadeSpec(), C = sp.C, R = sp.R, cell = sp.cell, W = C * cell, H = R * cell;
+  var c = makeCanvas(W, H), g = c.getContext('2d');
+  g.fillStyle = '#04050a'; g.fillRect(0, 0, W, H);
+  var WARM = ['#ffd9a0', '#ffcf8a', '#ffe6c0', '#ffbe78', '#fff2d6', '#ffc980'];
+  var COOL = ['#cfe0ff', '#bcd4ff', '#dfeaff'];
+  var FUTC = ['#e2f6ff', '#c8ecff', '#b0e0ff', '#e8ecff', '#d6ccff', '#bff4ff'];
+  var coolBias = Math.max(0.12, Math.min(0.45, density * 0.7));
+  function paneColour() {
+    if (sp.future) return FUTC[(rand() * FUTC.length) | 0];
+    var set = rand() > coolBias ? WARM : COOL;
+    return set[(rand() * set.length) | 0];
+  }
+  for (var y = 0; y < R; y++) {
+    var darkFloor = rand() < 0.12;
+    var run = rand() < density, runCol = paneColour();           // future: runs of lit bays
+    for (var x = 0; x < C; x++) {
+      var p = _facadePane(sp, x, y);
+      var lit;
+      if (sp.future) { if (rand() < 0.3) { run = rand() < density + 0.1; runCol = paneColour(); } lit = run && !darkFloor; }
+      else lit = !darkFloor && rand() < density;
+      if (!lit) {
+        if (rand() < 0.10) { g.globalAlpha = 0.10; g.fillStyle = '#8aa0c0'; g.fillRect(p.x + 1, p.y + 1, p.w - 2, p.h - 2); g.globalAlpha = 1; }
+        continue;
+      }
+      var col = sp.future ? runCol : paneColour();
+      var b = 0.55 + rand() * 0.45;
+      var gr = g.createLinearGradient(0, p.y, 0, p.y + p.h);     // ceiling light falls off toward the floor
+      gr.addColorStop(0, col); gr.addColorStop(1, col);
+      g.globalAlpha = b; g.fillStyle = gr; g.fillRect(p.x + 1, p.y + 1, p.w - 2, p.h - 2);
+      g.globalAlpha = 0.22; g.fillStyle = '#000';
+      g.fillRect(p.x + 1, p.y + p.h * 0.62, p.w - 2, p.h * 0.38 - 1);   // lower part of the room is dimmer
+      if (rand() < 0.22) {                                        // blinds part drawn
+        var bh = (0.25 + rand() * 0.4) * (p.h - 2);
+        g.globalAlpha = 0.6; g.fillStyle = sp.future ? '#0a1220' : '#1a1208';
+        g.fillRect(p.x + 1, p.y + 1, p.w - 2, bh);
+      }
+      g.globalAlpha = 1;
     }
   }
-  g.shadowBlur = 0; g.globalAlpha = 1;
   var t = new THREE_.CanvasTexture(c);
   t.colorSpace = THREE_.SRGBColorSpace;
   t.magFilter = THREE_.LinearFilter; t.minFilter = THREE_.LinearMipmapLinearFilter; t.generateMipmaps = true;
-  t.wrapS = t.wrapT = THREE_.RepeatWrapping; t.anisotropy = 8; t.needsUpdate = true;   // crisp at grazing angles
-  return t;
-}
-function _bbWinTexture(THREE_, makeCanvas, rand, pal, density) {
-  if (__CITY_FUTURE) return _bbRibbonTexture(THREE_, makeCanvas, rand, density, 6, 8, 48);
-  // High-res, soft-lit windows with a baked glow halo (canvas shadowBlur) so
-  // the lights read as GLOWING, not flat blocky dots — the cheap stand-in for
-  // real bloom. Warm tungsten dominates with cool office/TV accents; each
-  // window varies in colour, brightness, and size, and whole floors go dark.
-  var C = 6, R = 8, cell = 32, W = C * cell, H = R * cell;
-  var c = makeCanvas(W, H);
-  var g = c.getContext('2d');
-  g.fillStyle = '#05060c';
-  g.fillRect(0, 0, W, H);
-  var WARM = ['#ffd9a0', '#ffcf8a', '#ffe6c0', '#ffbe78', '#fff2d6', '#ffc980'];
-  var COOL = ['#cfe0ff', '#bcd4ff', '#dfeaff'];
-  // Denser buckets read as offices → a touch more cool light; sleepy streets warm.
-  var coolBias = Math.max(0.12, Math.min(0.45, density * 0.7));
-  g.lineJoin = 'round';
-  var y, x;
-  function rr(bx, by, bw, bh, r) {
-    g.beginPath();
-    g.moveTo(bx + r, by);
-    g.arcTo(bx + bw, by, bx + bw, by + bh, r);
-    g.arcTo(bx + bw, by + bh, bx, by + bh, r);
-    g.arcTo(bx, by + bh, bx, by, r);
-    g.arcTo(bx, by, bx + bw, by, r);
-    g.closePath();
-  }
-  for (y = 0; y < R; y++) {
-    var darkFloor = rand() < 0.12;                 // whole floor unlit
-    for (x = 0; x < C; x++) {
-      if (darkFloor || rand() > density) continue;
-      var warm = rand() > coolBias;
-      var set = warm ? WARM : COOL;
-      var col = set[(rand() * set.length) | 0];
-      var bright = 0.4 + rand() * 0.55;
-      var bw = cell * (0.5 + rand() * 0.12), bh = cell * (0.5 + rand() * 0.14);
-      var bx = x * cell + (cell - bw) * 0.5, by = y * cell + (cell - bh) * 0.5;
-      g.shadowColor = col;                         // soft glow around the pane (baked bloom)
-      g.shadowBlur = cell * 0.42;
-      g.globalAlpha = bright;
-      g.fillStyle = col;
-      rr(bx, by, bw, bh, cell * 0.12);
-      g.fill();
-      if (rand() < 0.22) {                         // a few rooms burn bright (lamp near the glass)
-        g.shadowBlur = cell * 0.22;
-        g.globalAlpha = Math.min(1, bright + 0.4);
-        g.fillStyle = warm ? '#fff4e0' : '#eef4ff';
-        rr(bx + bw * 0.24, by + bh * 0.22, bw * 0.5, bh * 0.5, cell * 0.08);
-        g.fill();
-      }
-    }
-  }
-  g.shadowBlur = 0; g.globalAlpha = 1;
-  var t = new THREE_.CanvasTexture(c);
-  t.colorSpace = THREE_.SRGBColorSpace;
-  t.magFilter = THREE_.LinearFilter;               // soft, not pixel-blocky
-  t.minFilter = THREE_.LinearMipmapLinearFilter;
-  t.generateMipmaps = true;
-  t.wrapS = t.wrapT = THREE_.RepeatWrapping;
-  t.anisotropy = 4;
-  t.needsUpdate = true;
+  t.wrapS = t.wrapT = THREE_.RepeatWrapping; t.anisotropy = 8; t.needsUpdate = true;
   return t;
 }
 
 // ---------------------------------------------------------------------------
-// Landmark window texture — the original 64px 8x8 sheet from botc_server.py,
-// regenerated deterministically. glass() clones it per mesh so each landmark
-// segment can carry its own floor-true repeat.
-// ---------------------------------------------------------------------------
-function _bbLandmarkWinTexture(THREE_, makeCanvas, rand) {
-  if (__CITY_FUTURE) return _bbRibbonTexture(THREE_, makeCanvas, rand, 0.5, 8, 8, 40);
-  // Same soft-glow treatment as the fillers, at the landmarks' 8x8 grid so the
-  // hero towers read consistently with the rest of the skyline.
-  var N = 8, cell = 26, S = N * cell;
-  var c = makeCanvas(S, S);
-  var g = c.getContext('2d');
-  g.fillStyle = '#04050a';
-  g.fillRect(0, 0, S, S);
-  var WARM = ['#ffd9a0', '#ffcf8a', '#ffe6c0', '#ffbe78', '#fff2d6'];
-  var COOL = ['#cfe0ff', '#bcd4ff', '#dfeaff'];
-  g.lineJoin = 'round';
-  for (var y = 0; y < N; y++) {
-    var dark = rand() < 0.14;
-    for (var x = 0; x < N; x++) {
-      if (dark || rand() < 0.42) continue;
-      var warm = rand() > 0.4;                    // towers lean a bit cooler (offices)
-      var set = warm ? WARM : COOL;
-      var col = set[(rand() * set.length) | 0];
-      var bw = cell * (0.52 + rand() * 0.14), bh = cell * (0.5 + rand() * 0.16);
-      var bx = x * cell + (cell - bw) * 0.5, by = y * cell + (cell - bh) * 0.5;
-      g.shadowColor = col; g.shadowBlur = cell * 0.4;
-      g.globalAlpha = 0.45 + rand() * 0.5;
-      g.fillStyle = col;
-      g.fillRect(bx, by, bw, bh);
-    }
-  }
-  g.shadowBlur = 0; g.globalAlpha = 1;
-  var t = new THREE_.CanvasTexture(c);
-  t.colorSpace = THREE_.SRGBColorSpace;
-  t.magFilter = THREE_.LinearFilter;
-  t.minFilter = THREE_.LinearMipmapLinearFilter;
-  t.generateMipmaps = true;
-  t.wrapS = t.wrapT = THREE_.RepeatWrapping;
-  t.anisotropy = 4;
-  t.needsUpdate = true;
-  return t;
-}
-
-// ---------------------------------------------------------------------------
-// Facade PBR maps — shared albedo / normal / roughness for the skyline. The
-// window EMISSIVE map handles the night glow; these give the walls real DAYTIME
-// material: a mullion/spandrel grid with recessed glass panes so towers read as
-// glass-and-concrete under sunlight instead of flat painted boxes. The NORMAL
-// map (recessed panes + raised frame ridges + pilasters) supplies the relief
-// that kills the "everything is flat" look and breaks up the glass reflections
-// per pane. All three share the C=6/R=8 grid of _bbWinTexture so the relief and
-// the daytime glass line up exactly with the lit windows at night. Generated
-// once; each material clones them to carry its own floor-true repeat.
+// Facade PBR maps — albedo / normal / roughness, drawn from the same pane rectangles as the window
+// lights above, so by day the glass, frames and relief sit exactly where the lights are at night.
+// Classic: stone/spandrel wall, raised pilasters, recessed punched panes with a frame ridge.
+// Future: curtain wall — slim mullions, a slab band at each floor, wide panes; dark metal spandrel.
+// Generated once; materials clone them (the shader sets the tiling, see _bbFacadeUV).
 // ---------------------------------------------------------------------------
 function _bbFacadeMaps(THREE_, makeCanvas, rand) {
-  var C = 6, R = 8, cell = 32, W = C * cell, H = R * cell;
-  var pw = cell * 0.62, ph = cell * 0.66;               // pane size ~ _bbWinTexture
-  var x, y, gi, bx, by;
+  var sp = _facadeSpec(), C = sp.C, R = sp.R, cell = sp.cell, W = C * cell, H = R * cell;
+  var x, y, gi, p;
 
   function tex(cv, srgb) {
     var t = new THREE_.CanvasTexture(cv);
@@ -1352,7 +1346,7 @@ function _bbFacadeMaps(THREE_, makeCanvas, rand) {
     t.magFilter = THREE_.LinearFilter;
     t.minFilter = THREE_.LinearMipmapLinearFilter;
     t.generateMipmaps = true;
-    t.anisotropy = 4;
+    t.anisotropy = 8;
     t.needsUpdate = true;
     return t;
   }
@@ -1360,43 +1354,48 @@ function _bbFacadeMaps(THREE_, makeCanvas, rand) {
   // ---- height field (source for the normal map) ----------------------------
   var hc = makeCanvas(W, H), hg = hc.getContext('2d');
   hg.fillStyle = '#808080'; hg.fillRect(0, 0, W, H);   // wall sits at mid height
-  for (gi = 0; gi < W * H * 0.05; gi++) {               // concrete grain
+  for (gi = 0; gi < W * H * (sp.future ? 0.01 : 0.05); gi++) {   // concrete grain (metal: barely any)
     var gv = 128 + (((rand() - 0.5) * 26) | 0);
     hg.fillStyle = 'rgb(' + gv + ',' + gv + ',' + gv + ')';
     hg.fillRect((rand() * W) | 0, (rand() * H) | 0, 1, 1);
   }
-  hg.fillStyle = 'rgba(198,198,198,0.5)';               // raised pilasters between bays
-  for (x = 0; x <= C; x++) hg.fillRect(x * cell - 1, 0, 2, H);
+  if (sp.future) {
+    hg.fillStyle = 'rgba(190,190,190,0.6)';              // slab band at each floor
+    for (y = 0; y < R; y++) hg.fillRect(0, y * cell + cell - Math.max(2, cell * 0.08), W, Math.max(2, cell * 0.08));
+  } else {
+    hg.fillStyle = 'rgba(198,198,198,0.5)';              // raised pilasters between bays
+    for (x = 0; x <= C; x++) hg.fillRect(x * cell - 1, 0, 2, H);
+  }
   for (y = 0; y < R; y++) for (x = 0; x < C; x++) {
-    bx = x * cell + (cell - pw) / 2; by = y * cell + (cell - ph) / 2;
-    hg.fillStyle = '#3c3c3c'; hg.fillRect(bx, by, pw, ph);        // recessed glass
-    hg.strokeStyle = '#dcdcdc'; hg.lineWidth = 2;
-    hg.strokeRect(bx - 1, by - 1, pw + 2, ph + 2);                // bright frame ridge
+    p = _facadePane(sp, x, y);
+    hg.fillStyle = '#3c3c3c'; hg.fillRect(p.x, p.y, p.w, p.h);           // recessed glass
+    hg.strokeStyle = '#dcdcdc'; hg.lineWidth = sp.future ? 1.5 : 2;
+    hg.strokeRect(p.x - 1, p.y - 1, p.w + 2, p.h + 2);                   // frame / mullion ridge
   }
 
-  // ---- albedo (matte stone/brick facades) ----------------------------------
+  // ---- albedo --------------------------------------------------------------
   var ac = makeCanvas(W, H), ag = ac.getContext('2d');
-  ag.fillStyle = '#d8d4cc'; ag.fillRect(0, 0, W, H);   // light spandrel/stone
-  for (gi = 0; gi < W * H * 0.06; gi++) {               // grain speckle
-    var av = 200 + (((rand() - 0.5) * 60) | 0);
-    ag.fillStyle = 'rgba(' + av + ',' + (av - 6) + ',' + (av - 14) + ',0.5)';
+  ag.fillStyle = sp.future ? '#3a4352' : '#d8d4cc'; ag.fillRect(0, 0, W, H);   // spandrel: dark metal / light stone
+  for (gi = 0; gi < W * H * (sp.future ? 0.02 : 0.06); gi++) {
+    var av = (sp.future ? 70 : 200) + (((rand() - 0.5) * (sp.future ? 20 : 60)) | 0);
+    ag.fillStyle = 'rgba(' + av + ',' + (av - 4) + ',' + (av - (sp.future ? 0 : 14)) + ',0.5)';
     ag.fillRect((rand() * W) | 0, (rand() * H) | 0, 1, 1);
   }
   for (y = 0; y < R; y++) for (x = 0; x < C; x++) {
-    bx = x * cell + (cell - pw) / 2; by = y * cell + (cell - ph) / 2;
-    ag.fillStyle = '#49525f'; ag.fillRect(bx, by, pw, ph);        // daytime glass = dark blue-grey
-    ag.strokeStyle = '#b9b4a8'; ag.lineWidth = 2;
-    ag.strokeRect(bx - 1, by - 1, pw + 2, ph + 2);                // frame
+    p = _facadePane(sp, x, y);
+    ag.fillStyle = sp.future ? '#3b536f' : '#49525f'; ag.fillRect(p.x, p.y, p.w, p.h);   // daytime glass
+    ag.strokeStyle = sp.future ? '#8e9bb0' : '#b9b4a8'; ag.lineWidth = sp.future ? 1.5 : 2;
+    ag.strokeRect(p.x - 1, p.y - 1, p.w + 2, p.h + 2);                   // frame
   }
 
-  // ---- roughness (glass towers: smooth panes, matte frames) ----------------
+  // ---- roughness (smooth panes, matte frames) -------------------------------
   var rc = makeCanvas(W, H), rg = rc.getContext('2d');
-  rg.fillStyle = '#c8c8c8'; rg.fillRect(0, 0, W, H);   // frames/spandrel = rough
+  rg.fillStyle = sp.future ? '#8a8a8a' : '#c8c8c8'; rg.fillRect(0, 0, W, H);
   for (y = 0; y < R; y++) for (x = 0; x < C; x++) {
-    bx = x * cell + (cell - pw) / 2; by = y * cell + (cell - ph) / 2;
-    var rv = 26 + ((rand() * 40) | 0);                  // glass = smooth, per-pane jitter
+    p = _facadePane(sp, x, y);
+    var rv = (sp.future ? 18 : 26) + ((rand() * (sp.future ? 22 : 40)) | 0);   // glass = smooth, per-pane jitter
     rg.fillStyle = 'rgb(' + rv + ',' + rv + ',' + rv + ')';
-    rg.fillRect(bx, by, pw, ph);
+    rg.fillRect(p.x, p.y, p.w, p.h);
   }
 
   // ---- normal map from the height field (Sobel) ----------------------------
@@ -1491,22 +1490,12 @@ function _bbRoofTexture(THREE_, makeCanvas, rand) {
 function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
   var boxGeo = new THREE_.BoxGeometry(1, 1, 1);
   var V2 = THREE_.Vector2;
-  // Whole-sheet repeat (see filler note): round to an integer number of C=6/R=8
-  // window sheets per face so landmark towers never show half-cut windows either.
-  var rep = function (v) { return Math.max(1, Math.round(v / (F * 8))); };
-
-  // Set the same repeat on every map of a material so the window glow, pane
-  // relief (normal) and glass/frame roughness stay locked to one grid.
-  function setRep(mat, rx, ry) {
-    ['emissiveMap', 'normalMap', 'roughnessMap', 'map'].forEach(function (k) {
-      if (mat[k]) { mat[k].repeat.set(rx, ry); mat[k].needsUpdate = true; }
-    });
-  }
+  // Window tiling: every glass surface gets _bbFacadeUV (boxP / cylP / the gherkin's lathe), which
+  // sizes bays and floors from the mesh's FINAL world transform — after the fitter below rescales
+  // the landmark onto its lot — and shares one pane layout across lights, relief and gloss.
 
   function glass(tint) {
-    var t = winTex.clone();
-    t.wrapS = t.wrapT = THREE_.RepeatWrapping;
-    t.needsUpdate = true;                       // clones start un-uploaded in r159
+    var t = winTex;   // shared: the shader tiles it per face (_bbFacadeUV), so no per-mesh clone or repeat
     // Cool glass tint. The OLD code lifted this toward near-white (l>=0.5),
     // which — on a smooth mirror surface reflecting the PMREM-blurred sky —
     // produced a milky plastic column. Keep it a darker steel-blue so the
@@ -1520,8 +1509,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
     // grid instead of one smooth smear.
     var m;
     if (envMap) {
-      var nMap = facade.normal.clone(); nMap.needsUpdate = true;
-      var rMap = facade.rough.clone();  rMap.needsUpdate = true;
+      var nMap = facade.normal, rMap = facade.rough;   // shared, as above
       m = new THREE_.MeshStandardMaterial({
         color: c, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 1,
         metalness: 0.72, roughness: 1.0, roughnessMap: rMap,   // panes smooth, frames matte
@@ -1562,7 +1550,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
     var m = new THREE_.Mesh(boxGeo, mat);
     m.scale.set(w, h, dp);
     m.position.y = y0 + h / 2;
-    setRep(mat, rep(w), rep(h));
+    if (!solid) _bbFacadeUV(mat, { mode: 'box' });   // windows from the final (fitted) size, per face
     return m;
   }
   function cylP(topR, botR, h, seg, y0, tint, solid, shiny) {
@@ -1570,7 +1558,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
     var m = new THREE_.Mesh(new THREE_.CylinderGeometry(topR, botR, 1, seg), mat);
     m.scale.set(1, h, 1);
     m.position.y = y0 + h / 2;
-    setRep(mat, rep(2 * Math.PI * Math.max(topR, botR)), rep(h));
+    if (!solid && !shiny) _bbFacadeUV(mat, { mode: 'poly', rLocal: Math.max(topR, botR), seg: seg });
     return m;
   }
   var V = THREE_.Vector2;
@@ -1683,7 +1671,7 @@ function _bbLandmarkKit(THREE_, F, winTex, glassMats, envMap, facade) {
       }
       var mat = glass(0x0c1414);
       var m = new THREE_.Mesh(new THREE_.LatheGeometry(pts, 28), mat);
-      setRep(mat, rep(2 * Math.PI * R), rep(H));
+      _bbFacadeUV(mat, { mode: 'poly', rLocal: R, seg: 28, hLocal: H });
       var g = new THREE_.Group();
       g.add(m);
       return g;
@@ -2068,8 +2056,19 @@ function buildBuildings(ctx) {
       var falloff = 1 - (r - 315) / 285;
       h = Math.min(340, Math.round((h * 2.6 + 40) * (0.6 + 0.4 * falloff)));
     }
-    if (FUT && (L.district === 'commercial' || L.district === 'midtown' || L.district === 'downtown') && h >= 40)
-      h = Math.min(420, Math.round(h * 1.25));   // FUTURE: a taller core
+    if (FUT && L.district !== 'industrial') {
+      // FUTURE: a skyscraper city. The core goes 1.45-1.9x taller, mid-rise blocks become towers,
+      // and nearly half the low streets go up too; past r=900 the skyline eases down so it still
+      // has a peak. (Runs before the freeway clamp below, so nothing pokes through a deck.)
+      if (L.district === 'commercial' || L.district === 'midtown' || L.district === 'downtown') {
+        h = h >= 40 ? Math.round(h * (1.45 + rand() * 0.45)) : Math.round(60 + rand() * 90);
+      } else if (h >= 24) {
+        h = Math.round(h * (1.8 + rand() * 0.9));
+      } else if (rand() < 0.45) {
+        h = Math.round(45 + rand() * 85);
+      }
+      h = Math.min(480, Math.round(h * (r > 900 ? 0.7 : 1)));
+    }
     // Duck under (or clear out for) the elevated freeway so the deck never
     // pierces a building. Lots whose footprint reaches into the deck corridor
     // are clamped below the local deck underside; where the deck runs too low to
@@ -2122,7 +2121,7 @@ function buildBuildings(ctx) {
   // ==========================================================================
   // 2. Landmarks — 5 plan spots by name + 7 auto-picked lots for the rest.
   // ==========================================================================
-  var lmTex = _bbLandmarkWinTexture(THREE_, makeCanvas, _bbRng(ctx, 0x77a1));
+  var lmTex = _bbWinTexture(THREE_, makeCanvas, _bbRng(ctx, 0x77a1), null, 0.5);   // same pane layout as the fillers
   var kit = _bbLandmarkKit(THREE_, F, lmTex, lmGlassMats, envMap, facade);
   var beaconSpots = [];
   var lmMeshCount = 0;
@@ -2389,7 +2388,7 @@ function buildBuildings(ctx) {
       var bkey = routeKey(q);
       // FUTURE: setbacks. A tall tower steps in as it rises — a podium, then one or two narrower
       // tiers — each tier an instance in the same bucket (windows stay floor-true, see
-      // _bbFloorTrueUV). The main entry becomes the top tier, so roof clutter and needles sit on
+      // _bbFacadeUV). The main entry becomes the top tier, so roof clutter and needles sit on
       // the real roof; the lower tiers go to extraTiers for the light lines.
       if (FUT && q.h >= 110 && q.district !== 'industrial' && rand() < 0.75) {
         var nT = q.h >= 220 ? 3 : 2, H0 = entry.h, fx = entry.w, fz = entry.d, ty0 = 0;
@@ -2412,12 +2411,6 @@ function buildBuildings(ctx) {
   var cylGeo = new THREE_.CylinderGeometry(0.5, 0.5, 1, 12);
   var fillerDraws = 0;
 
-  function median(list, fld) {
-    if (!list.length) return 1;
-    var v = list.map(function (e) { return e[fld]; }).sort(function (a, b) { return a - b; });
-    return v[(v.length / 2) | 0];
-  }
-
   // Glass-tower buckets read as reflective skyscrapers (MeshStandard, metalness,
   // sky envMap); everyone else is matte stone/brick (MeshLambert) — that's the
   // house/shop vs skyscraper distinction. GLASSY set is tall, glassy districts.
@@ -2432,17 +2425,8 @@ function buildBuildings(ctx) {
     if (!list.length) continue;                        // e.g. no downtown survives the plaza
     var def = bucketDefs[key];
     var glassy = !!GLASSY[key] && envMap;
-    // Floor-scale repeat from the bucket medians — the C=6/R=8 sheet numbers.
-    // ROUNDED TO WHOLE SHEETS: each box face's UV runs 0..1, so an integer
-    // repeat always tiles complete window sheets → no half-cut windows at the
-    // face edges, on every building regardless of its exact size (only the
-    // pane size flexes a little). Cylinder drums get whole sheets around the
-    // circumference too, so the wrap seam lands on a mullion, not mid-window.
-    var mH = median(list, 'h'), mW = median(list, 'w');
-    var repX = (key === 'round')
-      ? Math.max(1, Math.round((Math.PI * mW) / (12 * 6)))  // circumference-based for drums
-      : Math.max(1, Math.round(mW / (12 * 6)));
-    var repY = Math.max(1, Math.round(mH / (F * 8)));
+    // No texture repeats here: the shader (_bbFacadeUV) tiles whole bays and floors per face from
+    // each instance's own size, so every building gets sane windows, not a bucket median's.
 
     // Split the bucket across N pattern variants so buildings of the same type
     // don't all share one identical lit-window sheet (the "same light patterns"
@@ -2455,15 +2439,13 @@ function buildBuildings(ctx) {
       var sub = parts[vi];
       if (!sub.length) continue;
       var tex = _bbWinTexture(THREE_, makeCanvas, rand, def.pal, def.density * (0.82 + rand() * 0.36));
-      repX = repY = 1;            // the per-instance shader repeat (_bbFloorTrueUV) does the tiling now
-      tex.repeat.set(repX, repY);
 
-      // Per-material clones of the shared facade maps carry this bucket's repeat.
-      var nMap = facade.normal.clone(); nMap.repeat.set(repX, repY); nMap.needsUpdate = true;
+      // The facade maps are shared, not cloned per material: the shader tiles them (_bbFacadeUV).
+      var nMap = facade.normal;
 
       var mat;
       if (glassy) {
-        var rMap = facade.rough.clone(); rMap.repeat.set(repX, repY); rMap.needsUpdate = true;
+        var rMap = facade.rough;
         mat = new THREE_.MeshStandardMaterial({
           color: 0xffffff, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 1,
           metalness: 0.78, roughness: 1.0, roughnessMap: rMap,       // panes smooth, frames matte
@@ -2472,10 +2454,10 @@ function buildBuildings(ctx) {
         });
         mat.userData.glass = true;   // so bloom/day-night can dim the reflection at night
         if (FUT) {   // FUTURE: smooth mirror curtain wall by day — barely any mullion relief, sleeker glass
-          mat.normalScale.set(0.12, 0.12); mat.roughnessMap = null; mat.roughness = 0.3; mat.metalness = 0.85;
+          mat.normalScale.set(0.35, 0.35); mat.metalness = 0.85;   // curtain-wall relief from the shared pane maps
         }
       } else {
-        var aMap = facade.albedo.clone(); aMap.repeat.set(repX, repY); aMap.needsUpdate = true;
+        var aMap = facade.albedo;
         mat = new THREE_.MeshLambertMaterial({
           color: 0xffffff,                             // instanceColor multiplies this
           map: aMap,                                   // textured stone/spandrel + daytime glass
@@ -2483,7 +2465,7 @@ function buildBuildings(ctx) {
           emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 1
         });
       }
-      _bbFloorTrueUV(mat, key === 'round');
+      _bbFacadeUV(mat, key === 'round' ? { mode: 'poly', rLocal: 0.5, seg: 12 } : { mode: 'box' });
       fillerMats.push(mat);
 
       // Distinct rooftop for the top face — gravel/parapet/HVAC instead of more
@@ -2495,16 +2477,12 @@ function buildBuildings(ctx) {
       var matArr = (key === 'round')
         ? [mat, roofMat, mat]                       // side, top cap, bottom cap
         : [mat, mat, roofMat, mat, mat, mat];       // +x,-x,TOP,-y,+z,-z
-      var geoK = (key === 'round' ? cylGeo : boxGeo).clone();
-      var dims = new Float32Array(sub.length * 3);
-      geoK.setAttribute('uvDims', new THREE_.InstancedBufferAttribute(dims, 3));
-      var mesh = new THREE_.InstancedMesh(geoK, matArr, sub.length);
+      var mesh = new THREE_.InstancedMesh(key === 'round' ? cylGeo : boxGeo, matArr, sub.length);
       for (j = 0; j < sub.length; j++) {
         var e = sub[j], ey0 = e.y0 || 0;               // y0: a setback tier's base (0 for whole buildings)
         o.position.set(e.x, (ey0 + e.h) / 2, e.z);
         o.rotation.set(0, 0, 0);
         o.scale.set(e.w, e.h - ey0, e.d);
-        dims[j * 3] = e.w; dims[j * 3 + 1] = e.d; dims[j * 3 + 2] = e.h - ey0;
         o.updateMatrix();
         mesh.setMatrixAt(j, o.matrix);
         // Per-instance facade tint, with a whisper of value jitter.
@@ -2526,7 +2504,7 @@ function buildBuildings(ctx) {
   //     draw for the bars, one for the rings; colour per building; dim by day, glowing at night
   //     (bbStep drives edgeMat, and the bloom pass does the glow).
   // ==========================================================================
-  var edgeMat = null, beaconMat = null;
+  var edgeMat = null, beaconMat = null, padMat = null;
   if (FUT && mains.length) {
     var EDGE_COLS = [0x6ff0ff, 0x6ff0ff, 0xbfe9ff, 0x9a8bff, 0x6ff0ff, 0xff6fd8, 0xbfe9ff, 0x6ff0ff];
     var bars = [], rings = [], pads = [], tips = [];
@@ -2565,6 +2543,8 @@ function buildBuildings(ctx) {
     }
     edgeMat = new THREE_.MeshBasicMaterial({ color: 0xffffff });
     edgeMat.toneMapped = false;                         // HDR values feed the bloom at night
+    _lineAA(edgeMat, ctx);                              // never sub-pixel: no shimmer, no strobing bloom
+    padMat = new THREE_.MeshBasicMaterial({ color: 0xffffff }); padMat.toneMapped = false;   // flat rings: no widening
     if (bars.length) {
       var eBars = new THREE_.InstancedMesh(boxGeo, edgeMat, bars.length);
       for (j = 0; j < bars.length; j++) {
@@ -2588,7 +2568,7 @@ function buildBuildings(ctx) {
     }
     if (pads.length) {
       var padGeo = new THREE_.RingGeometry(0.8, 1.0, 40); padGeo.rotateX(-Math.PI / 2);
-      var ePads = new THREE_.InstancedMesh(padGeo, edgeMat, pads.length);
+      var ePads = new THREE_.InstancedMesh(padGeo, padMat, pads.length);
       for (j = 0; j < pads.length; j++) {
         var pd = pads[j];
         o.position.set(pd.x, pd.y, pd.z); o.rotation.set(0, 0, 0); o.scale.set(pd.r, 1, pd.r); o.updateMatrix();
@@ -2599,6 +2579,7 @@ function buildBuildings(ctx) {
     }
     if (tips.length) {   // aviation lights: red, blinking in sync (bbStep), brighter at night
       beaconMat = new THREE_.MeshBasicMaterial({ color: 0xff2a2a }); beaconMat.toneMapped = false;
+      _lineAA(beaconMat, ctx);
       var eTips = new THREE_.InstancedMesh(new THREE_.SphereGeometry(1, 10, 8), beaconMat, tips.length);
       for (j = 0; j < tips.length; j++) {
         o.position.set(tips[j].x, tips[j].y, tips[j].z); o.rotation.set(0, 0, 0); o.scale.setScalar(1.1); o.updateMatrix();
@@ -2795,6 +2776,7 @@ function buildBuildings(ctx) {
     cur.refl += (trefl - cur.refl) * kk;
     cur.edge += ((night ? 2.4 : 0.85) * (1 - dread * 0.3) - cur.edge) * kk;   // FUTURE light lines: crisp by day, glowing by night
     if (edgeMat) edgeMat.color.setScalar(cur.edge);
+    if (padMat) padMat.color.setScalar(cur.edge * 0.8);
     if (beaconMat) {   // a slow aviation blink: on for ~0.35 s every 1.6 s
       var on = ((t || 0) % 1.6) < 0.35;
       beaconMat.color.setRGB(1, 0.16, 0.16).multiplyScalar(on ? (night ? 4.0 : 2.0) : (night ? 0.5 : 0.25));
@@ -5393,6 +5375,7 @@ function buildSkyTraffic(ctx) {
   }
   var mat = new THREE_.MeshBasicMaterial({ color: 0xffffff });
   mat.toneMapped = false;
+  _lineAA(mat, ctx);
   var mesh = new THREE_.InstancedMesh(new THREE_.BoxGeometry(1, 1, 1), mat, N);
   mesh.name = 'skyTraffic'; mesh.frustumCulled = false;
   var o = new THREE_.Object3D(), col = new THREE_.Color();
@@ -5473,7 +5456,7 @@ function initCity3D() {
       dread: function () { return ctx.state.dread; }
     };
 
-    __CITY_FUTURE = !!ctx.future;   // the texture makers read this (ribbon glazing)
+    __CITY_FUTURE = !!ctx.future;   // the facade/ground makers read this (curtain wall, cool palette)
     // Build order matters: plan -> ground (paints from the original shapes) ->
     // buildings (sets beaconSpots) -> adapter -> street life (consumes both) ->
     // sky (reads plan.sun for its light direction) -> tower -> camera rig.
@@ -5556,6 +5539,7 @@ function initCity3D() {
             type: HF, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, samples: MSAA
           });
           HW = Math.max(1, (w / BLUR_DOWN) | 0); HH = Math.max(1, (h / BLUR_DOWN) | 0);
+          if (brightMat) brightMat.uniforms.uTexel.value.set(1 / w, 1 / h);
           var o = { type: HF, depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter };
           rtA = new THREE.WebGLRenderTarget(HW, HH, o);
           rtB = new THREE.WebGLRenderTarget(HW, HH, o);
@@ -5565,10 +5549,16 @@ function initCity3D() {
         }
         var brightMat = new THREE.ShaderMaterial({
           toneMapped: false, depthTest: false, depthWrite: false,
-          uniforms: { tDiffuse: { value: null }, uThreshold: { value: 0.9 } },
+          uniforms: { tDiffuse: { value: null }, uThreshold: { value: 0.9 }, uTexel: { value: new THREE.Vector2(1 / 1024, 1 / 1024) } },
           vertexShader: VERT,
-          fragmentShader: 'uniform sampler2D tDiffuse;uniform float uThreshold;varying vec2 vUv;'
-            + 'void main(){vec3 c=texture2D(tDiffuse,vUv).rgb;float l=dot(c,vec3(0.2126,0.7152,0.0722));'
+          // The bright pass writes a quarter-size target, so each output texel stands for a 4x4 block
+          // of the scene. One bilinear tap only saw the middle 2x2 of it: a thin bright line fell
+          // between taps one frame and on one the next, and the bloom strobed. Four taps, one per
+          // 2x2 quadrant, average the whole block.
+          fragmentShader: 'uniform sampler2D tDiffuse;uniform float uThreshold;uniform vec2 uTexel;varying vec2 vUv;'
+            + 'void main(){vec3 c=0.25*(texture2D(tDiffuse,vUv+uTexel*vec2(-1.0,-1.0)).rgb+texture2D(tDiffuse,vUv+uTexel*vec2(1.0,-1.0)).rgb'
+            + '+texture2D(tDiffuse,vUv+uTexel*vec2(-1.0,1.0)).rgb+texture2D(tDiffuse,vUv+uTexel*vec2(1.0,1.0)).rgb);'
+            + 'float l=dot(c,vec3(0.2126,0.7152,0.0722));'
             + 'float k=smoothstep(uThreshold,uThreshold+0.8,l);gl_FragColor=vec4(c*k,1.0);}'
         });
         var blurMat = new THREE.ShaderMaterial({
