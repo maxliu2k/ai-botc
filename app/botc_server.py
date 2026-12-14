@@ -2505,6 +2505,67 @@ _INDEX_HTML = r"""<!doctype html>
   body.lg .btn:hover:not(:disabled){ filter:brightness(1.15); }
   body.lg .tab.active{ background:linear-gradient(90deg, rgba(255,255,255,.10), rgba(255,255,255,.03)); border-radius:12px; box-shadow:inset 0 1px 0 rgba(255,255,255,.16); }
   body.lg .preset{ border-radius:999px; }
+
+  /* ===== Glass tokens (Glass: Full / Light; Off keeps the parchment) ===========================
+     The board's tokens as dark glass discs: the character's symbol floats inside, lit from below
+     by its alignment (blue good, red evil), under a glossy dome highlight, with a rim in the same
+     colour. Built from static gradients and shadows — no backdrop-filter — because there are a
+     dozen or more of them plus reminders, and a live blur on each would cost every frame. The deal,
+     flip, kill and vote animations are untouched: only the materials change. */
+  body.lg .token{ --tg:205,185,150;
+    background:
+      radial-gradient(115% 80% at 32% 14%, rgba(255,255,255,.20), rgba(255,255,255,.05) 40%, rgba(255,255,255,0) 62%),
+      radial-gradient(90% 60% at 50% 112%, rgba(var(--tg),.45), rgba(var(--tg),0) 70%),
+      radial-gradient(circle at 50% 46%, rgba(30,14,34,.82), rgba(9,4,12,.95) 74%);
+    border:3px solid rgba(var(--tg),.85);
+    box-shadow:0 0 16px rgba(var(--tg),.36), 0 6px 18px rgba(0,0,0,.6), inset 0 1px 1px rgba(255,255,255,.5),
+               inset 0 0 0 1px rgba(255,255,255,.06), inset 0 -10px 18px rgba(0,0,0,.5); }
+  body.lg .token.align-good{ --tg:84,150,255; border-color:rgba(110,170,255,.92); }
+  body.lg .token.align-evil{ --tg:255,74,56; border-color:rgba(255,105,85,.92); }
+  /* The dome: a soft highlight across the top, over the symbol and name like real glass. */
+  body.lg .token::after{ content:''; position:absolute; inset:2px; border-radius:50%; pointer-events:none; z-index:4;
+    background:radial-gradient(70% 42% at 38% 9%, rgba(255,255,255,.40), rgba(255,255,255,.07) 55%, rgba(255,255,255,0) 72%); }
+  body.lg .token .ic{ filter:drop-shadow(0 0 5px rgba(var(--tg),.55)) brightness(1.12) saturate(1.1); }
+  body.lg .seat.dead .token .ic{ filter:drop-shadow(0 0 3px rgba(0,0,0,.6)) grayscale(.5) brightness(.95); }
+  /* Names in light ink with a dark outline (the dark parchment ink would vanish on dark glass). */
+  body.lg .token .curve text{ fill:#f3ead9 !important; stroke:rgba(0,0,0,.6); stroke-width:2.2px; paint-order:stroke; }
+  body.lg .token.align-good .curve text{ fill:#dceaff !important; }
+  body.lg .token.align-evil .curve text{ fill:#ffdcd4 !important; }
+  /* Dead: smoked grey glass; purple smoke once the ghost vote is spent. */
+  body.lg .token .dead-veil{ background:radial-gradient(circle at 44% 36%, rgba(96,98,110,.80), rgba(34,35,42,.92) 74%, rgba(16,16,20,.96)); }
+  body.lg .token .dead-veil.spent{ background:radial-gradient(circle at 44% 36%, rgba(140,92,200,.78), rgba(64,34,96,.9) 74%, rgba(34,16,56,.96)); }
+  /* Empty bluff slots and face-down reveal tokens. */
+  body.lg .token.empty{ background:radial-gradient(circle at 50% 46%, rgba(40,20,30,.40), rgba(12,5,10,.58) 74%);
+    border:2px dashed rgba(255,235,210,.35); box-shadow:inset 0 1px 1px rgba(255,255,255,.22); }
+  body.lg .token.empty::after{ display:none; }
+  body.lg #bluffbar .token.empty .plus{ color:rgba(255,235,210,.72); }
+  body.lg .token.facedown{ border-color:rgba(205,185,150,.55); }
+  body.lg .token.facedown .back{ color:rgba(255,235,210,.78); text-shadow:0 0 10px rgba(255,215,160,.5); }
+  /* The deal's border turns from neutral glass, not from the parchment's brown. */
+  @keyframes dealBorderLg{ 0%,55%{ border-color:rgba(255,240,220,.35); } 55.2%,100%{ border-color:var(--nb); } }
+  body.lg .token.anim-deal{ animation-name:tokDeal, dealBorderLg; }
+  /* Reminders: violet glass for the mechanical tokens; a bluff is clear glass with a good (blue) rim. */
+  body.lg .rtok{
+    background:radial-gradient(115% 80% at 32% 14%, rgba(255,255,255,.22), rgba(255,255,255,0) 60%),
+               radial-gradient(circle at 50% 50%, rgba(120,90,210,.58), rgba(38,20,78,.88) 76%);
+    border-color:rgba(190,160,255,.78);
+    box-shadow:0 0 10px rgba(150,110,255,.34), 0 3px 10px rgba(0,0,0,.6), inset 0 1px 1px rgba(255,255,255,.45), inset 0 -6px 12px rgba(0,0,0,.4); }
+  body.lg .rtok::after{ background:radial-gradient(70% 42% at 38% 9%, rgba(255,255,255,.36), rgba(255,255,255,0) 70%); mix-blend-mode:normal; opacity:1; }
+  body.lg .rtok .rtic{ filter:drop-shadow(0 0 4px rgba(200,170,255,.6)) brightness(1.1); }
+  body.lg .rtok .curve text{ stroke:rgba(0,0,0,.55); stroke-width:2px; paint-order:stroke; }
+  body.lg .rtok.bluff{
+    background:radial-gradient(115% 80% at 32% 14%, rgba(255,255,255,.20), rgba(255,255,255,0) 60%),
+               radial-gradient(90% 60% at 50% 112%, rgba(84,150,255,.40), rgba(84,150,255,0) 70%),
+               radial-gradient(circle at 50% 46%, rgba(30,14,34,.82), rgba(9,4,12,.95) 74%);
+    border-color:rgba(110,170,255,.88); box-shadow:0 0 10px rgba(84,150,255,.32), 0 3px 10px rgba(0,0,0,.6), inset 0 1px 1px rgba(255,255,255,.45); }
+  body.lg .rtok.bluff .curve text{ fill:#dceaff; }
+  /* The players' model tiles: glass tiles, rounder, with a sheen and a hairline rim. */
+  body.lg .avatar{ border-radius:calc(20px*var(--sc,1));
+    box-shadow:0 0 0 1px rgba(255,255,255,.14), 0 8px 22px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.3); }
+  body.lg .avatar::after{ content:''; position:absolute; inset:0; border-radius:inherit; pointer-events:none; z-index:2;
+    background:linear-gradient(160deg, rgba(255,255,255,.30), rgba(255,255,255,.07) 36%, rgba(255,255,255,0) 54%, rgba(0,0,0,.16));
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.14), inset 0 1px 0 rgba(255,255,255,.35); }
+  body.lg .seat .avatar:hover{ box-shadow:0 0 0 2px var(--gold), 0 8px 22px rgba(0,0,0,.6); }
   /* Accessibility: more contrast → a heavier tint and a solid edge. */
   @media (prefers-contrast: more){ body.lg{ --lg-tint:rgba(22,6,10,.82); --lg-tint-strong:rgba(18,5,8,.92); --lg-edge:rgba(255,232,205,.55); } }
   .panel.deathpanel{ width:380px; } .deathopts{ display:flex; flex-direction:column; gap:7px; margin-top:12px; } .deathopts .btn{ text-align:left; }
