@@ -503,9 +503,9 @@ function _paintBase(g, plan, u, rand) {
   var size = u.size;
   // Warm dusty earth base with a faint sunward gradient
   var lg = g.createLinearGradient(0, 0, size, size * 0.4);
-  lg.addColorStop(0, '#3a332a');   // sun side (west) slightly warmer
-  lg.addColorStop(0.55, '#332e28');
-  lg.addColorStop(1, '#2c2a26');
+  lg.addColorStop(0, __CITY_FUTURE ? '#262b34' : '#3a332a');   // sun side (west) slightly warmer (FUTURE: cool graphite)
+  lg.addColorStop(0.55, __CITY_FUTURE ? '#22262f' : '#332e28');
+  lg.addColorStop(1, __CITY_FUTURE ? '#1e222a' : '#2c2a26');
   g.fillStyle = lg;
   g.fillRect(0, 0, size, size);
 
@@ -592,10 +592,11 @@ function _paintPlaza(g, plan, u, rand) {
   var p = plan.plaza;
   if (!p) return;
   var X = u.px(p.x), Z = u.pz(p.z), W = u.s(p.w), D = u.s(p.d);
-  g.fillStyle = '#8a7a62';
+  var FP = __CITY_FUTURE;   // FUTURE: dark graphite paving, a faint cyan grid, a glowing ring
+  g.fillStyle = FP ? '#1c2230' : '#8a7a62';
   g.fillRect(X, Z, W, D);
   // paving grid
-  g.strokeStyle = 'rgba(90,78,60,0.55)';
+  g.strokeStyle = FP ? 'rgba(120,200,255,0.16)' : 'rgba(90,78,60,0.55)';
   g.lineWidth = 1;
   var step = u.s(7);
   var x, z;
@@ -605,10 +606,10 @@ function _paintPlaza(g, plan, u, rand) {
   g.stroke();
   // central circular motif
   var cx = X + W / 2, cz = Z + D / 2, cr = Math.min(W, D) * 0.22;
-  g.strokeStyle = 'rgba(120,102,76,0.8)';
+  g.strokeStyle = FP ? 'rgba(110,225,255,0.75)' : 'rgba(120,102,76,0.8)';
   g.lineWidth = 2.5;
   g.beginPath(); g.arc(cx, cz, cr, 0, Math.PI * 2); g.stroke();
-  g.fillStyle = 'rgba(160,140,104,0.5)';
+  g.fillStyle = FP ? 'rgba(90,160,220,0.22)' : 'rgba(160,140,104,0.5)';
   g.beginPath(); g.arc(cx, cz, cr * 0.55, 0, Math.PI * 2); g.fill();
 }
 
@@ -1171,6 +1172,26 @@ function _bbMakeCanvas(ctx) {
 // curtain wall instead of punched office windows. Same grid as the punched sheets, so the facade
 // relief maps still line up by floor.
 var __CITY_FUTURE = false;
+// Windows at true floor scale on EVERY building. Each filler material used to take one texture
+// repeat from its bucket's median size, so buildings much wider, narrower, taller or shorter than
+// the median got stretched or squashed windows (and stepped towers were impossible: every tier
+// would have had its own window size). Each instance now carries its size (uvDims = w, d, height),
+// and the vertex shader repeats the sheet a whole number of times across each face from it: one
+// sheet per 6 bays x 12 units across and 8 floors x F units up, as before, but per face.
+function _bbFloorTrueUV(mat, round) {
+  mat.onBeforeCompile = function (sh) {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec3 uvDims;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\n'
+        + '{ float fw = ' + (round ? '3.14159265 * uvDims.x' : '(abs(normal.x) > 0.5 ? uvDims.y : uvDims.x)') + ';\n'
+        + '  vec2 kk = vec2(max(1.0, floor(fw / 72.0 + 0.5)), max(1.0, floor(uvDims.z / 120.0 + 0.5)));\n'
+        + '#ifdef USE_MAP\n vMapUv *= kk;\n#endif\n'
+        + '#ifdef USE_EMISSIVEMAP\n vEmissiveMapUv *= kk;\n#endif\n'
+        + '#ifdef USE_NORMALMAP\n vNormalMapUv *= kk;\n#endif\n'
+        + '#ifdef USE_ROUGHNESSMAP\n vRoughnessMapUv *= kk;\n#endif\n}');
+  };
+  mat.customProgramCacheKey = function () { return 'fluv|' + (round ? 1 : 0); };
+}
 function _bbRibbonTexture(THREE_, makeCanvas, rand, density, C, R, cell) {
   var W = C * cell, H = R * cell, c = makeCanvas(W, H), g = c.getContext('2d');
   g.fillStyle = '#04060c'; g.fillRect(0, 0, W, H);
@@ -1198,11 +1219,11 @@ function _bbRibbonTexture(THREE_, makeCanvas, rand, density, C, R, cell) {
   var t = new THREE_.CanvasTexture(c);
   t.colorSpace = THREE_.SRGBColorSpace;
   t.magFilter = THREE_.LinearFilter; t.minFilter = THREE_.LinearMipmapLinearFilter; t.generateMipmaps = true;
-  t.wrapS = t.wrapT = THREE_.RepeatWrapping; t.anisotropy = 4; t.needsUpdate = true;
+  t.wrapS = t.wrapT = THREE_.RepeatWrapping; t.anisotropy = 8; t.needsUpdate = true;   // crisp at grazing angles
   return t;
 }
 function _bbWinTexture(THREE_, makeCanvas, rand, pal, density) {
-  if (__CITY_FUTURE) return _bbRibbonTexture(THREE_, makeCanvas, rand, density, 6, 8, 32);
+  if (__CITY_FUTURE) return _bbRibbonTexture(THREE_, makeCanvas, rand, density, 6, 8, 48);
   // High-res, soft-lit windows with a baked glow halo (canvas shadowBlur) so
   // the lights read as GLOWING, not flat blocky dots — the cheap stand-in for
   // real bloom. Warm tungsten dominates with cool office/TV accents; each
@@ -1270,7 +1291,7 @@ function _bbWinTexture(THREE_, makeCanvas, rand, pal, density) {
 // segment can carry its own floor-true repeat.
 // ---------------------------------------------------------------------------
 function _bbLandmarkWinTexture(THREE_, makeCanvas, rand) {
-  if (__CITY_FUTURE) return _bbRibbonTexture(THREE_, makeCanvas, rand, 0.5, 8, 8, 26);
+  if (__CITY_FUTURE) return _bbRibbonTexture(THREE_, makeCanvas, rand, 0.5, 8, 8, 40);
   // Same soft-glow treatment as the fillers, at the landmarks' 8x8 grid so the
   // hero towers read consistently with the rest of the skyline.
   var N = 8, cell = 26, S = N * cell;
@@ -2347,6 +2368,7 @@ function buildBuildings(ctx) {
   for (i = 0; i < names.length; i++) buckets[names[i]] = [];
 
   var mains = [];                                     // main boxes (for clutter/beacons)
+  var extraTiers = [];                                // FUTURE: the lower tiers of stepped towers
   for (i = 0; i < lots.length; i++) {
     var q = lots[i];
     var entry = {
@@ -2364,7 +2386,23 @@ function buildBuildings(ctx) {
       entry.w = entry.d = Math.min(entry.w, entry.d);
       buckets.round.push(entry);
     } else {
-      buckets[routeKey(q)].push(entry);
+      var bkey = routeKey(q);
+      // FUTURE: setbacks. A tall tower steps in as it rises — a podium, then one or two narrower
+      // tiers — each tier an instance in the same bucket (windows stay floor-true, see
+      // _bbFloorTrueUV). The main entry becomes the top tier, so roof clutter and needles sit on
+      // the real roof; the lower tiers go to extraTiers for the light lines.
+      if (FUT && q.h >= 110 && q.district !== 'industrial' && rand() < 0.75) {
+        var nT = q.h >= 220 ? 3 : 2, H0 = entry.h, fx = entry.w, fz = entry.d, ty0 = 0;
+        var cuts = nT === 3 ? [0.38, 0.72] : [0.5], shr = nT === 3 ? [1.0, 0.8, 0.6] : [1.0, 0.72];
+        for (var ti = 0; ti < nT - 1; ti++) {
+          var yTop = Math.round(H0 * (cuts[ti] + (rand() - 0.5) * 0.06));
+          var tier = { x: entry.x, z: entry.z, w: fx * shr[ti], d: fz * shr[ti], h: yTop, y0: ty0, tint: entry.tint, round: false };
+          buckets[bkey].push(tier); extraTiers.push(tier);
+          ty0 = yTop;
+        }
+        entry.w = fx * shr[nT - 1]; entry.d = fz * shr[nT - 1]; entry.y0 = ty0;
+      }
+      buckets[bkey].push(entry);
     }
     mains.push(entry);
   }
@@ -2417,6 +2455,7 @@ function buildBuildings(ctx) {
       var sub = parts[vi];
       if (!sub.length) continue;
       var tex = _bbWinTexture(THREE_, makeCanvas, rand, def.pal, def.density * (0.82 + rand() * 0.36));
+      repX = repY = 1;            // the per-instance shader repeat (_bbFloorTrueUV) does the tiling now
       tex.repeat.set(repX, repY);
 
       // Per-material clones of the shared facade maps carry this bucket's repeat.
@@ -2444,6 +2483,7 @@ function buildBuildings(ctx) {
           emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 1
         });
       }
+      _bbFloorTrueUV(mat, key === 'round');
       fillerMats.push(mat);
 
       // Distinct rooftop for the top face — gravel/parapet/HVAC instead of more
@@ -2455,12 +2495,16 @@ function buildBuildings(ctx) {
       var matArr = (key === 'round')
         ? [mat, roofMat, mat]                       // side, top cap, bottom cap
         : [mat, mat, roofMat, mat, mat, mat];       // +x,-x,TOP,-y,+z,-z
-      var mesh = new THREE_.InstancedMesh(key === 'round' ? cylGeo : boxGeo, matArr, sub.length);
+      var geoK = (key === 'round' ? cylGeo : boxGeo).clone();
+      var dims = new Float32Array(sub.length * 3);
+      geoK.setAttribute('uvDims', new THREE_.InstancedBufferAttribute(dims, 3));
+      var mesh = new THREE_.InstancedMesh(geoK, matArr, sub.length);
       for (j = 0; j < sub.length; j++) {
-        var e = sub[j];
-        o.position.set(e.x, e.h / 2, e.z);
+        var e = sub[j], ey0 = e.y0 || 0;               // y0: a setback tier's base (0 for whole buildings)
+        o.position.set(e.x, (ey0 + e.h) / 2, e.z);
         o.rotation.set(0, 0, 0);
-        o.scale.set(e.w, e.h, e.d);
+        o.scale.set(e.w, e.h - ey0, e.d);
+        dims[j * 3] = e.w; dims[j * 3 + 1] = e.d; dims[j * 3 + 2] = e.h - ey0;
         o.updateMatrix();
         mesh.setMatrixAt(j, o.matrix);
         // Per-instance facade tint, with a whisper of value jitter.
@@ -2482,31 +2526,41 @@ function buildBuildings(ctx) {
   //     draw for the bars, one for the rings; colour per building; dim by day, glowing at night
   //     (bbStep drives edgeMat, and the bloom pass does the glow).
   // ==========================================================================
-  var edgeMat = null;
+  var edgeMat = null, beaconMat = null;
   if (FUT && mains.length) {
     var EDGE_COLS = [0x6ff0ff, 0x6ff0ff, 0xbfe9ff, 0x9a8bff, 0x6ff0ff, 0xff6fd8, 0xbfe9ff, 0x6ff0ff];
-    var bars = [], rings = [];
-    for (j = 0; j < mains.length; j++) {
-      var mb = mains[j]; if (mb.h < 26) continue;
-      var ecol = EDGE_COLS[(rand() * EDGE_COLS.length) | 0], th = 0.5 + Math.min(0.9, mb.h / 300);
+    var bars = [], rings = [], pads = [], tips = [];
+    var edgeList = mains.concat(extraTiers), tierCol = {};
+    for (j = 0; j < edgeList.length; j++) {
+      var mb = edgeList[j]; if (mb.h < 26) continue;
+      var tkey = mb.x.toFixed(1) + ',' + mb.z.toFixed(1);   // one colour per building, across its tiers
+      var ecol = tierCol[tkey] || (tierCol[tkey] = EDGE_COLS[(rand() * EDGE_COLS.length) | 0]);
+      var th = 0.5 + Math.min(0.9, mb.h / 300), by0 = mb.y0 || 0, bh = mb.h - by0, bmid = (by0 + mb.h) / 2;
       if (mb.round) {
         rings.push({ x: mb.x, z: mb.z, r: mb.w * 0.5 + 0.3, y: mb.h - 0.7, c: ecol });
         if (mb.h > 90) rings.push({ x: mb.x, z: mb.z, r: mb.w * 0.5 + 0.3, y: mb.h * 0.55, c: ecol });
         if (mb.h > 180) rings.push({ x: mb.x, z: mb.z, r: mb.w * 0.5 + 0.3, y: mb.h * 0.28, c: ecol });
       } else {
         var hw = mb.w / 2, hd = mb.d / 2;
-        bars.push({ x: mb.x - hw, y: mb.h / 2, z: mb.z - hd, sx: th, sy: mb.h, sz: th, c: ecol });
-        bars.push({ x: mb.x + hw, y: mb.h / 2, z: mb.z - hd, sx: th, sy: mb.h, sz: th, c: ecol });
-        bars.push({ x: mb.x - hw, y: mb.h / 2, z: mb.z + hd, sx: th, sy: mb.h, sz: th, c: ecol });
-        bars.push({ x: mb.x + hw, y: mb.h / 2, z: mb.z + hd, sx: th, sy: mb.h, sz: th, c: ecol });
+        bars.push({ x: mb.x - hw, y: bmid, z: mb.z - hd, sx: th, sy: bh, sz: th, c: ecol });
+        bars.push({ x: mb.x + hw, y: bmid, z: mb.z - hd, sx: th, sy: bh, sz: th, c: ecol });
+        bars.push({ x: mb.x - hw, y: bmid, z: mb.z + hd, sx: th, sy: bh, sz: th, c: ecol });
+        bars.push({ x: mb.x + hw, y: bmid, z: mb.z + hd, sx: th, sy: bh, sz: th, c: ecol });
         bars.push({ x: mb.x, y: mb.h, z: mb.z - hd, sx: mb.w + th, sy: th, sz: th, c: ecol });
         bars.push({ x: mb.x, y: mb.h, z: mb.z + hd, sx: mb.w + th, sy: th, sz: th, c: ecol });
         bars.push({ x: mb.x - hw, y: mb.h, z: mb.z, sx: th, sy: th, sz: mb.d + th, c: ecol });
         bars.push({ x: mb.x + hw, y: mb.h, z: mb.z, sx: th, sy: th, sz: mb.d + th, c: ecol });
       }
+      if (j >= mains.length) continue;                 // needles and pads only on the real roofs
       if (mb.h >= 120 && rand() < 0.45) {
         var sh = 16 + mb.h * 0.2;
         bars.push({ x: mb.x, y: mb.h + sh / 2, z: mb.z, sx: 1.1, sy: sh, sz: 1.1, c: 0xffffff });
+        tips.push({ x: mb.x, y: mb.h + sh + 0.8, z: mb.z });
+      } else if (!mb.round && mb.h >= 90 && Math.min(mb.w, mb.d) >= 18 && rand() < 0.3) {
+        pads.push({ x: mb.x, y: mb.h + 0.35, z: mb.z, r: Math.min(mb.w, mb.d) * 0.34 });   // a helipad ring
+        tips.push({ x: mb.x + mb.w * 0.42, y: mb.h + 1.2, z: mb.z + mb.d * 0.42 });
+      } else if (mb.h >= 150) {
+        tips.push({ x: mb.x, y: mb.h + 1.2, z: mb.z });   // an aviation light on the roof
       }
     }
     edgeMat = new THREE_.MeshBasicMaterial({ color: 0xffffff });
@@ -2531,6 +2585,27 @@ function buildBuildings(ctx) {
       }
       eRings.instanceMatrix.needsUpdate = true; if (eRings.instanceColor) eRings.instanceColor.needsUpdate = true;
       eRings.name = 'futureRings'; root.add(eRings); fillerDraws += 1;
+    }
+    if (pads.length) {
+      var padGeo = new THREE_.RingGeometry(0.8, 1.0, 40); padGeo.rotateX(-Math.PI / 2);
+      var ePads = new THREE_.InstancedMesh(padGeo, edgeMat, pads.length);
+      for (j = 0; j < pads.length; j++) {
+        var pd = pads[j];
+        o.position.set(pd.x, pd.y, pd.z); o.rotation.set(0, 0, 0); o.scale.set(pd.r, 1, pd.r); o.updateMatrix();
+        ePads.setMatrixAt(j, o.matrix); ePads.setColorAt(j, col.setHex(0xbfefff));
+      }
+      ePads.instanceMatrix.needsUpdate = true; if (ePads.instanceColor) ePads.instanceColor.needsUpdate = true;
+      ePads.name = 'futurePads'; root.add(ePads); fillerDraws += 1;
+    }
+    if (tips.length) {   // aviation lights: red, blinking in sync (bbStep), brighter at night
+      beaconMat = new THREE_.MeshBasicMaterial({ color: 0xff2a2a }); beaconMat.toneMapped = false;
+      var eTips = new THREE_.InstancedMesh(new THREE_.SphereGeometry(1, 10, 8), beaconMat, tips.length);
+      for (j = 0; j < tips.length; j++) {
+        o.position.set(tips[j].x, tips[j].y, tips[j].z); o.rotation.set(0, 0, 0); o.scale.setScalar(1.1); o.updateMatrix();
+        eTips.setMatrixAt(j, o.matrix);
+      }
+      eTips.instanceMatrix.needsUpdate = true;
+      eTips.name = 'futureBeacons'; root.add(eTips); fillerDraws += 1;
     }
   }
 
@@ -2720,6 +2795,10 @@ function buildBuildings(ctx) {
     cur.refl += (trefl - cur.refl) * kk;
     cur.edge += ((night ? 2.4 : 0.85) * (1 - dread * 0.3) - cur.edge) * kk;   // FUTURE light lines: crisp by day, glowing by night
     if (edgeMat) edgeMat.color.setScalar(cur.edge);
+    if (beaconMat) {   // a slow aviation blink: on for ~0.35 s every 1.6 s
+      var on = ((t || 0) % 1.6) < 0.35;
+      beaconMat.color.setRGB(1, 0.16, 0.16).multiplyScalar(on ? (night ? 4.0 : 2.0) : (night ? 0.5 : 0.25));
+    }
     var n;
     for (n = 0; n < fillerMats.length; n++) {
       fillerMats[n].emissiveIntensity = cur.win;
@@ -3124,7 +3203,10 @@ function buildSky(ctx) {
   sunLight.castShadow = true;
   // 1024 + plain PCF instead of 2048 + PCFSoft: a quarter of the shadow-map texels and a much
   // cheaper filter tap. On a distant, slowly-orbiting skyline the softness was never legible.
-  sunLight.shadow.mapSize.set(1024, 1024);
+  // 2048 (was 1024): the map is rendered ONCE and frozen (baked shadows), so the extra resolution
+  // costs memory, not frame time — and it sharpens every shadow on the facades and streets. The
+  // filter stays plain PCF, which is the part that is paid per pixel per frame.
+  sunLight.shadow.mapSize.set(2048, 2048);
   const sc = sunLight.shadow.camera;
   sc.left = -430; sc.right = 430; sc.top = 430; sc.bottom = -430;
   sc.near = 100; sc.far = 3200;
@@ -5514,7 +5596,10 @@ function initCity3D() {
             + 'color=mi*color;color=rrt(color);color=mo*color;return clamp(color,0.0,1.0);}'
             + 'vec3 l2s(vec3 c){return mix(1.055*pow(max(c,0.0),vec3(0.41666))-0.055,c*12.92,step(c,vec3(0.0031308)));}'
             + 'void main(){vec3 sc=texture2D(tScene,vUv).rgb;vec3 bl=texture2D(tBloom,vUv).rgb;'
-            + 'vec3 c=aces(sc+bl*uStrength);gl_FragColor=vec4(l2s(c),1.0);}'
+            // A soft vignette (linear, after the tonemap): the eye settles on the centre of the
+            // frame, where the board sits, and the edges recede a touch — a lens, not a frame.
+            + 'vec3 c=aces(sc+bl*uStrength);float vg=smoothstep(0.95,0.25,length((vUv-0.5)*vec2(1.15,1.0)));'
+            + 'c*=mix(0.80,1.0,vg);gl_FragColor=vec4(l2s(c),1.0);}'
         });
         /* Device pixels, not CSS pixels. The scene renders into rtScene and is only
            then composited to the canvas, so this target - not setPixelRatio - is what
