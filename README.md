@@ -89,12 +89,19 @@ You play the Storyteller, so nothing happens until you do it. A typical game:
    Either way, after the deal you put *Is The Drunk* on whichever Townsfolk you
    choose. Then click **Deal & open grimoire**. Each seat's token now shows its
    true character.
-3. **Night 1.** Click a player's square to open your **private chat** with them.
-   Tell each one what they learn ("You are the Empath. You learn 1.") and ask
-   for their night choices ("Poisoner, who do you poison?"). They answer in plain
-   words. You apply the effects yourself, as a real Storyteller would.
+3. **Night 1.** The panel on the right switches to tonight's wake order and
+   names who holds each character. Work down it: click a row (or a player's
+   name in it) to open that player's **private chat** with a starter message
+   ready, e.g. "Night 1: you learn ___." with the blank selected. Fill it in and
+   send; the row is ticked and the next one lights up. Minion and Demon info
+   come filled in from the Grimoire. Rows that only wake when something
+   happened (the Undertaker, Ravenkeeper, Scarlet Woman) are dimmed with the
+   reason when they don't. You can also click any player's square to chat. The
+   players answer in plain words; you apply the effects yourself, as a real
+   Storyteller would.
 4. **Advance to day: hold `N` for a second.** Holding `N` again later goes back to
-   night.
+   night. If someone is still on the block, it asks whether to execute them
+   first, and it waits for a vote or a speaking turn to finish.
 5. **Run the day** with the bar at the bottom of the board:
    - **Public discussion**: the players take turns at the table; a player can pass.
    - **Whispers**: private rounds where players message one or two others. Use
@@ -124,14 +131,16 @@ You play the Storyteller, so nothing happens until you do it. A typical game:
 | `H` | Hide everything except the 3D backdrop |
 | `Esc` | Close panels |
 | Click a player's square | Private chat with that player |
-| Click the top half of a token | Kill / revive |
+| Click the top half of a token | Kill (it asks how: executed, the Slayer, the Virgin, the Demon…) / revive |
 | Click the bottom half of a token | Add a reminder token |
 | Right-click a player's square | Start a nomination by them (then pick who) |
 | Right-click a token | Change their character |
 | ⚙ in the header | Settings: keybinds, voice, 3D frame rate |
 
-The game saves itself after every change. If you restart the server or reload
-the page, click **Resume game** in the header to pick up where you left off.
+The game saves itself after every change. If you reload the page, it picks the
+game back up by itself, even after a server restart; in a new tab, click
+**Resume game** in the header. If nominations or a discussion were cut short,
+the bar offers to continue them.
 Finished and aborted games are kept in `app/games/`.
 
 ---

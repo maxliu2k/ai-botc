@@ -1489,6 +1489,32 @@ def test_the_storyteller_says_how_a_seat_died() -> None:
         botc_server.STATE.update(saved)
 
 
+def test_the_save_packs_board_snapshots_and_restores_them_exactly() -> None:
+    """Each st_state is the whole board, one per click, so most of a save was repeated copies.
+    On disk they keep only what changed; loading rebuilds them exactly, and a save written before
+    packing loads unchanged."""
+    from app import botc_server as b
+    g0 = {"true_characters": {"0": "imp"}, "reminder_tokens": [], "demon_bluffs": ["chef"]}
+    events = [
+        {"seq": 0, "kind": "setup", "seats": [0, 1]},
+        {"seq": 1, "kind": "st_state", "grimoire": g0, "phase": "NIGHT", "tokens": ["x"] * 50, "players": [1, 2]},
+        {"seq": 2, "kind": "public", "entry": {"text": "hi"}},
+        {"seq": 3, "kind": "st_state", "grimoire": {**g0, "reminder_tokens": [{"seat": 1}]}, "phase": "NIGHT",
+         "tokens": ["x"] * 50, "players": [1, 2]},
+        {"seq": 4, "kind": "st_state", "grimoire": {"true_characters": {"0": "imp"}, "reminder_tokens": []},
+         "phase": "DAY", "tokens": ["x"] * 50, "players": [1, 3], "on_the_block": 1},
+        {"seq": 5, "kind": "st_state", "grimoire": {"true_characters": {"0": "imp"}, "reminder_tokens": []},
+         "phase": "DAY", "tokens": ["x"] * 50, "players": [1, 3]},
+    ]
+    packed = b._pack_events(events)
+    assert packed[3].get("_delta") and "tokens" not in packed[3] and "phase" not in packed[3]
+    assert packed[4]["grimoire"]["_gone"] == ["demon_bluffs"]      # a grimoire key that went away
+    assert packed[5]["_gone"] == ["on_the_block"]                   # a top-level key that went away
+    assert b._unpack_events(packed) == events
+    assert b._unpack_events(events) == events                       # an old, unpacked save
+    assert len(str(packed)) < len(str(events))
+
+
 if __name__ == "__main__":
     test_default_distribution_10()
     test_every_player_count_setup_is_legal()

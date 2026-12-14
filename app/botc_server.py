@@ -84,6 +84,13 @@ async def _on_startup() -> None:
     # resumes it instead of losing it.  A startup hook (not import time) keeps bare
     # imports — e.g. the test harness — free of disk side effects.
     _restore_from_disk()
+
+
+@app.on_event("shutdown")
+async def _on_shutdown() -> None:
+    _persist_now()   # saves are folded into one write a moment later; don't lose the last one
+
+
 # Model/provider logos — the "player" behind each seat's role token.
 _LOGOS = Path(__file__).resolve().parent / "logos"
 app.mount("/logos", StaticFiles(directory=str(_LOGOS), check_dir=False), name="logos")
@@ -401,7 +408,7 @@ def emit(kind: str, **payload: Any) -> None:
     """
     evt = {"seq": len(STATE["events"]), "kind": kind, **payload}
     STATE["events"].append(evt)
-    _persist()   # a persistent event is a state change — checkpoint it so a restart resumes here
+    _persist_soon()   # a persistent event is a state change — checkpoint it so a restart resumes here
     clients: Set[WebSocket] = STATE["clients"]
     for ws in list(clients):
         try:
@@ -433,11 +440,65 @@ def emit_transient(kind: str, **payload: Any) -> None:
 _SAVE_PATH = Path(os.environ.get("BOTC_AUTOSAVE") or Path(__file__).resolve().parent / ".botc_autosave.json")
 
 
+def _pack_events(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The event log as written to disk. Each st_state is the whole board, and there's one per
+    click, so a Day-3 save was ~40% repeated copies. On disk each st_state keeps only what changed
+    since the previous one (top-level keys, and the grimoire's own keys); _unpack_events rebuilds
+    them exactly. In memory, and on the wire, events stay whole."""
+    out, prev = [], None
+    for e in events:
+        if e.get("kind") != "st_state":
+            out.append(e); continue
+        if prev is None:
+            out.append(e)
+        else:
+            d = {"seq": e["seq"], "kind": "st_state", "_delta": 1}
+            for k, v in e.items():
+                if k in ("seq", "kind"):
+                    continue
+                if k == "grimoire" and isinstance(v, dict) and isinstance(prev.get(k), dict):
+                    g = {gk: gv for gk, gv in v.items() if prev[k].get(gk) != gv}
+                    gone = [gk for gk in prev[k] if gk not in v]
+                    if g or gone:
+                        d["grimoire"] = {"_delta": 1, **g, **({"_gone": gone} if gone else {})}
+                elif prev.get(k) != v:
+                    d[k] = v
+            gone = [k for k in prev if k not in e and k not in ("seq", "kind")]
+            if gone:
+                d["_gone"] = gone
+            out.append(d)
+        prev = e
+    return out
+
+
+def _unpack_events(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Inverse of _pack_events. A save written before packing has no _delta markers and passes
+    through unchanged."""
+    out, prev = [], None
+    for e in events:
+        if e.get("kind") == "st_state" and e.get("_delta") and prev is not None:
+            full = {k: v for k, v in prev.items() if k not in e.get("_gone", [])}
+            for k, v in e.items():
+                if k in ("_delta", "_gone"):
+                    continue
+                if k == "grimoire" and isinstance(v, dict) and v.get("_delta"):
+                    g = {gk: gv for gk, gv in (prev.get("grimoire") or {}).items() if gk not in v.get("_gone", [])}
+                    g.update({gk: gv for gk, gv in v.items() if gk not in ("_delta", "_gone")})
+                    full["grimoire"] = g
+                else:
+                    full[k] = v
+            e = full
+        if e.get("kind") == "st_state":
+            prev = e
+        out.append(e)
+    return out
+
+
 def _save_blob(game: "botc.BotcGame") -> Dict[str, Any]:
     return {
-        "version": 1,
+        "version": 2,   # 2: st_state events packed as changes (see _pack_events)
         "started_at": STATE.get("started_at"),
-        "events": STATE["events"],
+        "events": _pack_events(STATE["events"]),
         "game": game.to_snapshot(),
         "chats": STATE.get("chats", {}),
         "dawn_pending": sorted(STATE.get("dawn_pending", set())),
@@ -445,6 +506,32 @@ def _save_blob(game: "botc.BotcGame") -> Dict[str, Any]:
         # This game's spend, so a server restart doesn't zero the cost panel.
         "usage": {"text": avalon.usage_snapshot(), "tts": _TTS_USAGE, "calls": avalon.CALLS},
     }
+
+
+_PERSIST_DELAY_S = 0.3
+_persist_pending = {"handle": None}
+
+
+def _persist_soon() -> None:
+    """Save shortly, folding a burst of events (a discussion turn, a vote) into one write instead
+    of rewriting the whole file for each. Outside a running loop it saves at once."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _persist(); return
+    if _persist_pending["handle"] is None:
+        def _flush() -> None:
+            _persist_pending["handle"] = None
+            _persist()
+        _persist_pending["handle"] = loop.call_later(_PERSIST_DELAY_S, _flush)
+
+
+def _persist_now() -> None:
+    """Write any pending save immediately (shutdown, or before a deal replaces the game)."""
+    h = _persist_pending["handle"]
+    if h is not None:
+        h.cancel(); _persist_pending["handle"] = None
+        _persist()
 
 
 def _persist() -> None:
@@ -516,7 +603,7 @@ def _restore_from_disk() -> None:
         game = botc.BotcGame.from_snapshot(snap["game"])
         _normalize_aliases(game)   # re-key AI routing by short alias, as a fresh deal does
         STATE["game"] = game
-        STATE["events"] = list(snap.get("events", []))
+        STATE["events"] = _unpack_events(list(snap.get("events", [])))
         STATE["chats"] = {int(k): v for k, v in (snap.get("chats") or {}).items()}
         STATE["dawn_pending"] = {int(s) for s in snap.get("dawn_pending") or []}
         STATE["dawn_by"] = {int(k): v for k, v in (snap.get("dawn_by") or {}).items()}
@@ -756,6 +843,9 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
         "in_play": game.characters_in_play(),
         "tokens": game.available_reminder_tokens(),
         "winner": st.winner, "win_reason": st.win_reason,
+        # Who was executed on the day just gone (or today): the Undertaker only wakes after one.
+        "executed_today": [d["player_id"] for d in st.deaths_history
+                           if d.get("cause") == "execution" and d.get("day_number") == st.day_number],
         # The block used to live only in the page, so a reload or a reconnect quietly dropped it:
         # the skull vanished and the next vote was judged against an empty block. The tally can
         # outlive the seat: after a tie the block is empty but the count to beat stays.
@@ -835,7 +925,7 @@ async def st_new(req: Request) -> JSONResponse:
          seats=[{"seat": p.player_id, "name": p.name} for p in game.state.players],
          game=STATE["started_at"])   # the page's reconnect check: is the server still on this deal?
     _emit_st(game)
-    return JSONResponse({"ok": True})
+    return JSONResponse({"ok": True, "game": STATE["started_at"]})   # the page remembers it dealt this one
 
 
 @app.post("/st/public")
@@ -1606,7 +1696,8 @@ def _rainbow_logo() -> str:
 
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
-    return HTMLResponse(_INDEX_HTML.replace("__RAINBOW_LOGO__", _rainbow_logo()))
+    return HTMLResponse(_INDEX_HTML.replace("__RAINBOW_LOGO__", _rainbow_logo())
+                        .replace("__ROSTER_ALIAS__", json.dumps(ROSTER_ALIAS)))
 
 
 # --------------------------------------------------------------------------
@@ -2343,6 +2434,14 @@ _INDEX_HTML = r"""<!doctype html>
   .bagtray.needsdrunk::after{ content:'Needs a Drunk'; position:absolute; top:-9px; right:12px; background:#3a1a0a; color:var(--gold); border:1px solid var(--gold-dim); border-radius:8px; padding:1px 8px; font:700 10px var(--sans); letter-spacing:.5px; }
   .bagfoot{ margin-top:12px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; } .bagfoot .bagstate{ margin-left:8px; }
   .btn:disabled{ opacity:.45; cursor:default; }
+  #refbody .nrow.wake{ cursor:pointer; } #refbody .nrow.wake:hover{ background:rgba(215,178,105,.06); }
+  #refbody .nrow.next{ box-shadow:inset 3px 0 0 var(--gold); background:rgba(215,178,105,.08); }
+  #refbody .nrow.done{ opacity:.55; } #refbody .nrow.condno{ opacity:.45; }
+  #refbody .nchk{ display:inline-flex; align-items:center; justify-content:center; width:15px; height:15px; margin-right:6px; vertical-align:-3px;
+    border:1px solid var(--gold-dim); border-radius:3px; color:var(--gold); font-size:11px; cursor:pointer; }
+  #refbody .nh[data-nseat]{ text-decoration:underline dotted; text-underline-offset:2px; } #refbody .nh.hdone{ text-decoration:line-through; }
+  #refbody .ncond{ font:11px var(--sans); margin:2px 0 0 21px; } #refbody .ncond.yes{ color:var(--gold); } #refbody .ncond.no{ color:var(--faint); font-style:italic; }
+  header .status{ transition:opacity .5s; } header .status.fading{ opacity:0; }
   .panel.deathpanel{ width:380px; } .deathopts{ display:flex; flex-direction:column; gap:7px; margin-top:12px; } .deathopts .btn{ text-align:left; }
   .presets{ display:flex; flex-wrap:wrap; gap:6px; flex:1; align-items:center; }
   .preset{ border:1px solid #6a2a30; background:#2a0c10; color:#ffe9d6; border-radius:14px; padding:3px 10px; cursor:pointer; font:13px var(--serif); white-space:nowrap; }
@@ -2838,7 +2937,8 @@ const TCOL={townsfolk:'#6ba0e0',outsider:'#3fd6bf',minion:'#e2761d',demon:'#e860
 const TXTCOL={townsfolk:'#204a80',outsider:'#0b6151',minion:'#8a430a',demon:'#961c11'};
 // Short aliases — mirrors ROSTER_ALIAS in botc_server.py. Used where the full product names are
 // too long to be readable, e.g. the nomination bar.
-const ALIAS={'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cyan':'Cyan','Blue':'Blue','Purple':'Purple','Magenta':'Magenta','GPT-6.2 Sol':'Sol','GPT-6.1 Terra':'Terra','Claude Sonnet 5.5':'Sonnet','Claude Opus 5.5':'Opus','Claude Fable 5.2':'Fable','Gemini 3.8 Flash':'Flash','Gemini 3.1 Pro (Preview)':'Pro','DeepSeek V4 Pro 0813':'DeepSeek','Kimi K3.1 Pro':'Kimi','Muse Spark 1.3':'Spark','GLM 5.3':'GLM','Grok 4.7':'Grok','GPT-6.2 Astra':'Astra','Muse Wonder':'Wonder','Qwen4 Max':'Qwen'};
+// The server's ROSTER_ALIAS is merged over this, so retired names (older saves) shorten too.
+const ALIAS=Object.assign({'Red':'Red','Orange':'Orange','Yellow':'Yellow','Green':'Green','Cyan':'Cyan','Blue':'Blue','Purple':'Purple','Magenta':'Magenta','GPT-6.2 Sol':'Sol','GPT-6.1 Terra':'Terra','Claude Sonnet 5.5':'Sonnet','Claude Opus 5.5':'Opus','Claude Fable 5.2':'Fable','Gemini 3.8 Flash':'Flash','Gemini 3.1 Pro (Preview)':'Pro','DeepSeek V4 Pro 0813':'DeepSeek','Kimi K3.1 Pro':'Kimi','Muse Spark 1.3':'Spark','GLM 5.3':'GLM','Grok 4.7':'Grok','GPT-6.2 Astra':'Astra','Muse Wonder':'Wonder','Qwen4 Max':'Qwen'}, __ROSTER_ALIAS__);
 const aliasOf=nm=>ALIAS[nm]||nm||'?';
 const LOGO={'Red':'__RAINBOW_LOGO__','Orange':'__RAINBOW_LOGO__','Yellow':'__RAINBOW_LOGO__','Green':'__RAINBOW_LOGO__','Cyan':'__RAINBOW_LOGO__','Blue':'__RAINBOW_LOGO__','Purple':'__RAINBOW_LOGO__','Magenta':'__RAINBOW_LOGO__','GPT-6.2 Sol':'gpt','GPT-6.1 Terra':'gpt','Claude Sonnet 5.5':'claude','Claude Opus 5.5':'claude','Claude Fable 5.2':'claude','Gemini 3.8 Flash':'gemini','Gemini 3.1 Pro (Preview)':'gemini','DeepSeek V4 Pro 0813':'deepseek','Kimi K3.1 Pro':'kimi','GLM 5.3':'glm','Grok 4.7':'grok','Muse Spark 1.3':'llama','GPT-6.2 Astra':'gpt','Muse Wonder':'llama','Qwen4 Max':'qwen'};
 // Per-model accent colours (brand-tuned).
@@ -4038,22 +4138,119 @@ function renderRef(which){
   if(which==='script'){ b.innerHTML=TEAMS.map(t=>{ const rows=refData.script.filter(r=>r.team===t); if(!rows.length)return'';
     return `<div class="teamhdr">${t} (${rows.length})</div>`+rows.map(r=>`<div class="role"><img class="ric" src="${ICON(r.id)}" onerror="this.style.display='none'"><span class="rn" style="color:${TCOL[t]}">${esc(r.name)}</span><div class="ra">${esc(r.ability)}</div></div>`).join(''); }).join('');
   } else { const rows=which==='first'?refData.first_night:refData.other_night; const ip=inPlayInfo();
-    const nSeats=Object.keys(seats).length;
-    b.innerHTML=rows.map(r=>{
-      let off=false, dead=false, who='';
+    const nSeats=Object.keys(seats).length, tonight=dealt && /NIGHT/.test((lastPhase&&lastPhase.phase)||'');
+    loadNightDone();
+    // First pass: what each row is tonight. Second: which wakeable row is next.
+    const info=rows.map(r=>{
+      let off=false, dead=false, h=[], cond=null;
       if(ip){ if(r.kind==='character') off=!ip.ids.has(r.id);
         // Minion and Demon info only happen at 7 or more players (their own reminders say so).
         else if(r.name==='Minion info') off=!ip.hasMinion || nSeats<7;
         else if(r.name==='Demon info') off=!ip.hasDemon || nSeats<7; }
-      if(ip && r.kind==='character' && !off){
-        const h=nightHolders(r.id);
+      if(ip && !off){
+        h = r.kind==='character' ? nightHolders(r.id) : r.name==='Minion info' ? teamHolders('minion') : r.name==='Demon info' ? teamHolders('demon') : [];
         // Nobody left to wake: every holder died before tonight. A seat killed tonight (held for
         // dawn) misses anything after the kill, except the Ravenkeeper, who wakes BECAUSE of it.
-        dead=h.length>0 && !h.some(x=>x.alive || (x.tonight && r.id==='ravenkeeper'));
-        who=h.map(x=>`<span class="${x.alive?'':'gone'}">${x.alive?'':'&#128128;'}${esc(x.label)}${x.drunk?' (Drunk)':''}</span>`).join(', ');
+        if(r.kind==='character') dead=h.length>0 && !h.some(x=>x.alive || (x.tonight && r.id==='ravenkeeper'));
+        if(which==='other' && !dead) cond=wakeCondition(r.id, h);
       }
-      return `<div class="nrow ${r.kind}${off?' off':''}${dead?' dead':''}">`+(r.id?`<img class="nic" src="${ICON(r.id)}" onerror="this.style.display='none'">`:'')+`<span class="nn">${esc(r.name)}</span>`+(who?`<span class="nwho">&middot; ${who}</span>`:'')+(r.reminder?`<div class="nc">${esc(r.reminder)}</div>`:'')+`</div>`;
+      const key=r.id||r.name;
+      const wake=tonight && !off && !dead && h.length>0 && (!cond || cond.ok);
+      const done=wake && h.every(x=>nightDone.has(key+'|'+x.seat));
+      return {r, key, off, dead, h, cond, wake, done};
+    });
+    const next=(info.find(x=>x.wake && !x.done)||{}).key;
+    b.innerHTML=info.map(({r,key,off,dead,h,cond,wake,done})=>{
+      const who=h.map(x=>`<span class="nh${x.alive?'':' gone'}${nightDone.has(key+'|'+x.seat)?' hdone':''}"${wake?` data-nseat="${x.seat}" title="Open ${esc(x.label)}'s chat with a starter message"`:''}>`
+        +`${x.alive?'':'&#128128;'}${esc(x.label)}${x.drunk?' (Drunk)':''}</span>`).join(', ');
+      return `<div class="nrow ${r.kind}${off?' off':''}${dead?' dead':''}${cond&&!cond.ok?' condno':''}${wake?' wake':''}${done?' done':''}${key===next?' next':''}" data-nkey="${esc(key)}">`
+        +(wake?`<span class="nchk" data-nchk="1" title="${done?'Mark as not done':'Mark as done'}">${done?'&#10003;':''}</span>`:'')
+        +(r.id?`<img class="nic" src="${ICON(r.id)}" onerror="this.style.display='none'">`:'')+`<span class="nn">${esc(r.name)}</span>`
+        +(who?`<span class="nwho">&middot; ${who}</span>`:'')
+        +(cond?`<div class="ncond ${cond.ok?'yes':'no'}">${esc(cond.why)}</div>`:'')
+        +(r.reminder?`<div class="nc">${esc(r.reminder)}</div>`:'')+`</div>`;
     }).join(''); }
+}
+// ---- The night sheet as the Storyteller's checklist --------------------------------------------
+// Clicking a holder (or a row) opens their chat with a starter message for that wake, the first
+// blank selected. Sending it ticks them off; the next row to do is lit. The tick list is kept per
+// game and night in this tab (sessionStorage), so a reload doesn't lose it.
+let executedToday=[];          // seats executed on the day just gone (st_state.executed_today)
+const nightDone=new Set();     // `${rowKey}|${seat}`, done tonight
+let nightDoneKey=null, nightTask=null;   // nightTask: {key, seat} while a chat opened from the sheet is pending
+function nightKey(){ return 'botc.nd.'+(streamGame||'')+'.'+((lastPhase&&lastPhase.night)||0); }
+function loadNightDone(){ const k=nightKey(); if(k===nightDoneKey) return; nightDoneKey=k; nightDone.clear();
+  try{ JSON.parse(sessionStorage.getItem(k)||'[]').forEach(x=>nightDone.add(x)); }catch(e){} }
+function saveNightDone(){ try{ sessionStorage.setItem(nightDoneKey, JSON.stringify([...nightDone])); }catch(e){} }
+function teamHolders(team){
+  return Object.keys(seats).map(Number).sort((a,b)=>a-b).filter(s=>teamOf(seats[s].character)===team)
+    .map(s=>({seat:s, label:callName(s), alive:seats[s].alive!==false, tonight:!!seats[s].dies_at_dawn, drunk:false}));
+}
+// Characters that wake on other nights only when something happened. Without this they looked like
+// every other row, so it was easy to wake someone who shouldn't.
+function wakeCondition(cid, h){
+  if(cid==='undertaker') return executedToday.length
+    ? {ok:true, why:`${executedToday.map(callName).join(' and ')} ${executedToday.length>1?'were':'was'} executed today`}
+    : {ok:false, why:'Only after an execution today; nobody was executed'};
+  if(cid==='ravenkeeper') return h.some(x=>x.tonight) ? {ok:true, why:'Killed tonight: wakes to learn a character'}
+                                                       : {ok:false, why:'Only if killed tonight'};
+  if(cid==='scarletwoman'){ const gone=Object.values(seats).some(p=>p.character==='imp' && p.alive===false && !p.dies_at_dawn);
+    return gone ? {ok:true, why:'The Demon is dead: if she became the Imp, tell her'} : {ok:false, why:'Only if the Demon died today'}; }
+  return null;
+}
+function nightStarter(key, seat){
+  const n=(lastPhase&&lastPhase.night)||1;
+  const names=ids=>ids.map(callName).join(', ');
+  const ids=Object.keys(seats).map(Number).sort((a,b)=>a-b), team=t=>ids.filter(s=>teamOf(seats[s].character)===t);
+  switch(key){
+    case 'Minion info': { const others=team('minion').filter(x=>x!==seat);
+      return `You are a Minion. The Demon is ${names(team('demon'))||'___'}.`+(others.length?` Your fellow Minion${others.length>1?'s are':' is'} ${names(others)}.`:''); }
+    case 'Demon info': { const m=team('minion'), bl=(bluffs||[]).filter(Boolean).map(c=>nameOf(c)||c);
+      return `You are the Demon. Your Minion${m.length===1?' is':'s are'} ${names(m)||'___'}. Three characters not in play, safe to bluff: ${bl.length?bl.join(', '):'___'}.`; }
+    case 'poisoner': return `Night ${n}: who do you poison tonight?`;
+    case 'monk': return `Night ${n}: who do you protect tonight? (Not yourself.)`;
+    case 'imp': return `Night ${n}: who do you kill tonight?`;
+    case 'scarletwoman': return `The Demon has died. You are now the Imp.`;
+    case 'washerwoman': case 'librarian': case 'investigator': return `Night ${n}: one of ___ and ___ is the ___.`;
+    case 'chef': return `Night ${n}: you learn ___.`;
+    case 'empath': return `Night ${n}: you learn ___.`;
+    case 'fortuneteller': return `Night ${n}: choose two players, and I'll tell you whether either of them is the Demon.`;
+    case 'butler': return `Night ${n}: choose your master (not yourself). Tomorrow you may only vote if they vote too.`;
+    case 'undertaker': { const x=executedToday[0];
+      return x!=null && seats[x] ? `Night ${n}: the player executed today, ${callName(x)}, was the ${nameOf(seats[x].character)||'___'}.` : `Night ${n}: the player executed today was the ___.`; }
+    case 'ravenkeeper': return `You died tonight. Choose a player, and you'll learn their character.`;
+    case 'spy': return `Night ${n}: here is the Grimoire.\n\n`+grimoireText();
+    default: return `Night ${n}: ___`;
+  }
+}
+// The starter last put in the box. An untouched one is replaced by the next row's, and cleared on
+// close; anything the Storyteller typed is left alone. (Without this, closing one row's chat unsent
+// and opening another sent the first row's message.)
+let lastStarter=null;
+async function openNightTask(key, seat){
+  nightTask={key, seat};
+  await openChat(seat);
+  const v=chatTextEl.value.trim();
+  if(!v || v===(lastStarter||'').trim()){
+    chatTextEl.value=lastStarter=nightStarter(key, seat);
+    const i=chatTextEl.value.indexOf('___');
+    chatTextEl.focus(); if(i>=0) chatTextEl.setSelectionRange(i, i+3);
+  }
+}
+$('#refbody').addEventListener('click', e=>{
+  const row=e.target.closest('.nrow.wake'); if(!row) return;
+  const key=row.dataset.nkey, info=rowHolders(key);
+  if(e.target.closest('[data-nchk]')){   // the tick box: toggle the whole row by hand
+    const all=info.every(x=>nightDone.has(key+'|'+x.seat));
+    info.forEach(x=>all ? nightDone.delete(key+'|'+x.seat) : nightDone.add(key+'|'+x.seat));
+    saveNightDone(); renderRef(); return;
+  }
+  const hs=e.target.closest('[data-nseat]');
+  const seat = hs ? +hs.dataset.nseat : ((info.find(x=>!nightDone.has(key+'|'+x.seat))||info[0]||{}).seat);
+  if(seat!=null) openNightTask(key, seat);
+});
+function rowHolders(key){
+  return key==='Minion info' ? teamHolders('minion') : key==='Demon info' ? teamHolders('demon') : nightHolders(key);
 }
 // The seats the Storyteller wakes for a character: whoever holds it, or (a Drunk) believes they
 // do. `tonight` = killed this night and held for dawn (dead on the board, not yet to the seats).
@@ -4337,7 +4534,7 @@ function renderSeatLog(){
   chatSeatLogEl.innerHTML = seatLogOpen ? head+`<div class="seatlog-body"><div class="seat-log">${esc(seatLogText||'Nothing yet.')}</div></div>` : head;
   const t=$('#seatLogToggle'); if(t) t.onclick=()=>{ seatLogOpen=!seatLogOpen; renderSeatLog(); refreshSeatLog(); };
 }
-function closeChat(){ chatSeat=null; chatEl.classList.remove('on'); }
+function closeChat(){ chatSeat=null; nightTask=null; if(lastStarter && chatTextEl.value.trim()===lastStarter.trim()) chatTextEl.value=''; lastStarter=null; chatEl.classList.remove('on'); }
 function renderChat(){
   if(chatSeat==null) return; const s=seats[chatSeat]; if(!s) return;
   const lg=LOGO[s.name], col=colorOf(s.name);
@@ -4356,6 +4553,7 @@ async function sendChat(){
   if(chatSeat==null) return; const t=chatTextEl.value.trim(); if(!t) return;
   const seat=chatSeat, s=seats[seat]; const h=chatHistory[seat]=chatHistory[seat]||[];
   h.push({role:'st',text:t}); chatTextEl.value='';
+  if(nightTask && nightTask.seat===seat){ loadNightDone(); nightDone.add(nightTask.key+'|'+seat); saveNightDone(); nightTask=null; renderRef(); }
   // Empty pending bubble — the reply streams into it (stream events fill it live; see streamStart/End).
   h.push({role:'llm', text:'', pending:true}); renderChat();
   try{
@@ -4439,8 +4637,18 @@ function renderDayFlow(){
   dayflowEl.innerHTML=`<span class="df-wr"><button class="df-btn" data-df="talks"${wr?'':' disabled'}>Whispers<small>${wr} round${wr===1?'':'s'}</small></button>`
     +`<button class="df-step" data-df="wr-" title="Fewer whisper rounds"${wr<=0?' disabled':''}>&minus;</button>`
     +`<button class="df-step" data-df="wr+" title="More whisper rounds"${wr>=WR_MAX?' disabled':''}>+</button></span>`
-    +`<button class="df-btn" data-df="disc">Public discussion</button>`
-    +`<button class="df-btn" data-df="noms">Nominations</button>`;
+    +(discInterrupted ? `<button class="df-btn" data-df="disc" title="A reload cut the discussion short">Restart discussion</button>`
+                      : `<button class="df-btn" data-df="disc">Public discussion</button>`)
+    +(nomsOpenDay!=null && lastPhase && nomsOpenDay===lastPhase.day
+      ? `<button class="df-btn" data-df="nomscont" title="Nominations were open before the reload; whoever has nominated or been nominated is skipped">Continue nominations</button>`
+      : `<button class="df-btn" data-df="noms">Nominations</button>`);
+}
+// After replaying the history (Resume, or a reconnect): a discussion is driven by this page, so a
+// reload ends it, and its 'phase_start' with no 'phase_done' left a "Public discussion" bar that
+// never went away. Offer to restart it instead.
+function afterReplay(){
+  if(aiPhase.running && aiPhase.label==='Public discussion' && !disc.active){ aiPhase.running=false; discInterrupted=true; }
+  renderDayFlow();
 }
 
 // ---- Nominations: one pass round the table -------------------------------------------------
@@ -4448,6 +4656,7 @@ function renderDayFlow(){
 // then taken in shuffled order. A pick starts the usual rite (accusation, defence, vote) and the
 // pass waits for the Storyteller's Mark or Close. Anyone whose pick has been nominated by then
 // chooses again; that call starts as soon as the votes are in, so it's usually ready in time.
+let nomsOpenDay=null, discInterrupted=false;   // what a reload cut short (see afterReplay)
 const noms={active:false, busy:false, waiting:false, order:[], idx:0, picks:{}, redo:{}, failed:new Set(), taken:new Set(), nominators:new Set()};
 const seatName=s=>aliasOf(seats[s]&&seats[s].name)||('seat '+(s+1));
 async function nomsChoose(list){
@@ -4459,13 +4668,15 @@ async function nomsChoose(list){
   if(errs.length) statusEl.textContent='nomination call failed: '+errs.map(([s,m])=>`${seatName(+s)} (${m})`).join('; ');
   return d;
 }
-async function nomsStart(){
+async function nomsStart(cont){
   if(noms.active || nomination) return;
   if(disc.active) await discEnd();
   Object.assign(noms,{active:true, busy:true, waiting:false, order:[], idx:0, picks:{}, redo:{}, failed:new Set(), taken:new Set(), nominators:new Set()});
   renderDayFlow(); statusEl.textContent='Nominations: everyone is choosing…';
   try{
-    await fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Nominations are open.'})});
+    // Continuing after a reload: they're already open, and the server already skips anyone who
+    // has nominated or been nominated today.
+    if(!cont) await fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Nominations are open.'})});
     const d=await nomsChoose(null);
     noms.order=d.order||[]; noms.picks=d.choices||{};
   }catch(e){ statusEl.textContent='nominations: '+e; noms.busy=false; nomsEnd(false); return; }
@@ -4522,10 +4733,9 @@ async function nomsPump(){
 function nomsEnd(finished){
   if(!noms.active) return;
   noms.active=false; noms.busy=false; noms.waiting=false; renderDayFlow();
-  if(finished){
-    add('action','&#9878; Nominations closed: everyone has had their chance.');
-    try{ fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Nominations are closed.'})}); }catch(e){}
-  }
+  if(finished) add('action','&#9878; Nominations closed: everyone has had their chance.');
+  // Said either way: the seats learn it, and a reload then knows the pass is over.
+  try{ fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Nominations are closed.'})}); }catch(e){}
 }
 
 // ---- Public discussion: one turn per request, paced by the speaker's VOICE -------------
@@ -4572,8 +4782,9 @@ async function discEnd(){
 }
 async function dayFlowAction(a){
   if(a==='stop'){ try{ await fetch('/st/ai/stop',{method:'POST'}); statusEl.textContent='stopping…'; }catch(e){} return; }
-  if(a==='disc'){ discStart(); return; }
+  if(a==='disc'){ discInterrupted=false; discStart(); return; }
   if(a==='noms'){ nomsStart(); return; }
+  if(a==='nomscont'){ nomsStart(true); return; }
   if(a==='nomsend'){ nomsEnd(false); return; }
   if(a==='nomsnext'){ nomsNext(); return; }
   if(a==='pause'){ discPause(); return; }
@@ -4796,7 +5007,11 @@ async function stNew(seatList, characters){
   statusEl.textContent='dealing...'; logEl.innerHTML='';
   const r=await fetch('/st/new',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({seats:seatList,characters})});
   if(!r.ok){ const e=await r.json(); statusEl.textContent='error: '+(e.error||r.status); }
-  else { statusEl.textContent=''; }
+  else {
+    statusEl.textContent='';
+    // This tab dealt it: remember so, even if the live 'setup' arrives inside a reconnect's backlog.
+    try{ const d=await r.json(); if(d.game) sessionStorage.setItem(DRIVE_KEY, d.game); }catch(e){}
+  }
 }
 
 // ---- Game lifecycle: Start / End / New — a clear, discoverable alternative to the
@@ -4880,7 +5095,12 @@ async function copyGrimoire(){
     ? `Grimoire copied — paste it to ${aliasOf(seats[spy].name)} (the Spy).`
     : 'Grimoire copied to the clipboard.';
 }
-function resumeGame(){ if(!pendingResume) return; startedThisSession=true; const ev=pendingResume; pendingResume=null; logEl.innerHTML=''; talkTurnLines=new Set(); replaying=true; try{ ev.forEach(handle); }finally{ replaying=false; } renderHdrCtl(); }
+function resumeGame(){ if(!pendingResume) return; startedThisSession=true; const ev=pendingResume; pendingResume=null; logEl.innerHTML=''; talkTurnLines=new Set(); replaying=true; try{ ev.forEach(handle); }finally{ replaying=false; } markDriving(); afterReplay(); renderHdrCtl(); }
+// A tab that was running a game picks it back up by itself after a reload; only a fresh tab (or
+// another game) is offered "Resume game". sessionStorage is per tab and survives a reload.
+const DRIVE_KEY='botc.driving';
+function markDriving(){ try{ if(streamGame) sessionStorage.setItem(DRIVE_KEY, streamGame); }catch(e){} }
+function wasDriving(game){ try{ return !!game && sessionStorage.getItem(DRIVE_KEY)===game; }catch(e){ return false; } }
 // Wipe back to the setup screen with no reveal (used by Abort and by the server's 'aborted' broadcast).
 function resetToSetup(){ resetGame(); pendingResume=null; logEl.innerHTML=''; clearThinking(); syncSetupSeats(); renderHdrCtl(); renderDayFlow(); }
 function abortGame(){
@@ -5325,6 +5545,25 @@ window.addEventListener('blur',()=>{ cancelPhaseHold(); nConsumed=false; cancelE
 window.addEventListener('mouseup', cancelNomHold);
 circleEl.addEventListener('mouseleave', cancelNomHold);
 
+// ---- The status line expires --------------------------------------------------------------
+// It used to keep whatever it was last told until something else spoke, so "3 hands up —
+// counting…" or a voice warning could sit there long after it meant anything. A message now fades
+// after 9 s (errors after 20 s), but not while a turn it may be describing is still running.
+(function(){
+  let t=0;
+  const busy=()=> noms.busy || disc.busy || !!(nomination && nomination.running) || aiPhase.running;
+  const arm=()=>{
+    clearTimeout(t); statusEl.classList.remove('fading');
+    const txt=statusEl.textContent; if(!txt) return;
+    t=setTimeout(function tick(){
+      if(busy()){ t=setTimeout(tick, 2000); return; }
+      statusEl.classList.add('fading');
+      t=setTimeout(()=>{ if(statusEl.textContent===txt) statusEl.textContent=''; statusEl.classList.remove('fading'); }, 500);
+    }, /error|failed/i.test(txt) ? 20000 : 9000);
+  };
+  new MutationObserver(arm).observe(statusEl, {childList:true, characterData:true, subtree:true});
+})();
+
 // ---- Settings popover (keybinds) + collapsible side panels ------------------
 (function(){
   const gear=$('#settingsBtn'), panel=$('#settingsPanel'), lT=$('#lcolToggle'), rT=$('#rcolToggle');
@@ -5435,7 +5674,9 @@ function handle(evt){
       // On a FRESH open, don't auto-resume a game the server is still holding from before —
       // offer it as "Resume" and show the setup screen instead.
       const events=evt.events||[];
-      if(!startedThisSession && events.some(e=>e.kind==='setup')){ pendingResume=events; streamGame=evt.game||null; renderHdrCtl(); break; }
+      if(!startedThisSession && events.some(e=>e.kind==='setup')){ pendingResume=events; streamGame=evt.game||null;
+        if(wasDriving(evt.game)){ resumeGame(); break; }
+        renderHdrCtl(); break; }
       // A reconnect mid-session (server restart, network blip): if the server is still on the
       // game this board shows, run only the events the page missed (plus the closing snapshot).
       // Replaying all of it used to append every log line a second time and re-deal the tokens.
@@ -5446,9 +5687,9 @@ function handle(evt){
       else if(events.some(e=>e.kind==='setup')){ logEl.innerHTML=''; talkTurnLines=new Set(); }   // a different game: start the log over
       streamGame=evt.game||null;
       if(!events.some(e=>e.seq>=0)){ lastSeq=-1; lastSig=null; }
-      replaying=true; try{ todo.forEach(handle); }finally{ replaying=false; } break; }
+      replaying=true; try{ todo.forEach(handle); }finally{ replaying=false; } afterReplay(); break; }
     case 'setup': { grimoire=evt.grimoire; if(evt.game) streamGame=evt.game;
-      if(!replaying) startedThisSession=true;   // dealt live (here, or the bag builder): this page follows the game now
+      if(!replaying){ startedThisSession=true; markDriving(); }   // dealt live (here, or the bag builder): this page follows the game now
       const tc=(grimoire&&grimoire.true_characters)||{}, bel=(grimoire&&grimoire.believed_characters)||{};
       const wasDealt=dealt;
       seats={}; (evt.seats||[]).forEach(s=>seats[s.seat]={name:s.name,character:tc[s.seat],believed:bel[s.seat]||tc[s.seat],alive:true,is_ghost:false,ghost_vote:true,alignment:(['minion','demon'].includes(teamOf(tc[s.seat]))?'evil':'good')});
@@ -5473,6 +5714,7 @@ function handle(evt){
       clearTimeout(settleT); settleT=setTimeout(()=>{ if(dealt&&!revealMode) layoutCircle(); }, lastDelay+DEAL_MS+SETTLE_PAD_MS);
       break; }
     case 'st_state': { const g=evt.grimoire, tc=g.true_characters||{}, bel=g.believed_characters||{};
+      executedToday=evt.executed_today||[];
       if(dealFlag){
         // The st_state that immediately follows a deal — refresh data but DON'T re-render
         // (that would clobber the deal spin still playing from the setup render).
@@ -5541,7 +5783,14 @@ function handle(evt){
     case 'stream_delta': streamDelta(evt); break;
     case 'stream_end': streamEnd(evt); break;
     case 'aborted': resetToSetup(); statusEl.textContent='game aborted'; break;   // server wiped the game
-    case 'public': renderSpeech(evt.entry); break;   // an AI seat spoke or nominated
+    case 'public': { renderSpeech(evt.entry);   // an AI seat spoke or nominated
+      // The nomination pass lives in this page, so a reload ends it. Remember from the log
+      // whether today's was still open, so it can be continued.
+      const en=evt.entry||{};
+      if(en.speaker_id===-1){ const was=nomsOpenDay;
+        if(en.text==='Nominations are open.') nomsOpenDay=en.day; else if(en.text==='Nominations are closed.') nomsOpenDay=null;
+        if(nomsOpenDay!==was && !replaying) renderDayFlow(); }
+      break; }
     case 'phase_start': {
       aiPhase.running=true;
       const lbl = evt.phase==='private_talks' ? 'Whispers'
