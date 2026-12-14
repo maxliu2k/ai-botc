@@ -135,7 +135,7 @@ You play the Storyteller, so nothing happens until you do it. A typical game:
 | Click the bottom half of a token | Add a reminder token |
 | Right-click a player's square | Start a nomination by them (then pick who) |
 | Right-click a token | Change their character |
-| ⚙ in the header | Settings: keybinds, voice, 3D frame rate |
+| ⚙ in the header | Settings: keybinds, voice, 3D frame rate, Glass (Full / Light / Off) |
 
 The game saves itself after every change. If you reload the page, it picks the
 game back up by itself, even after a server restart; in a new tab, click

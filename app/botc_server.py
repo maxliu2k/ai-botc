@@ -2180,7 +2180,7 @@ _INDEX_HTML = r"""<!doctype html>
   /* Storyteller's private chat with a seat — a centered floating CARD (not a side panel),
      so the public log stays visible on the left at all times. */
   #chat{ position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); width:min(460px,92vw); max-height:84vh;
-    z-index:35; display:none; flex-direction:column; overflow:hidden;
+    z-index:45; display:none; flex-direction:column; overflow:hidden;   /* above the side-panel collapse tabs (41), below dialogs (50) */
     background:linear-gradient(rgba(26,7,10,.98),rgba(13,3,6,.99)); border:1px solid var(--edge); border-radius:14px; box-shadow:0 18px 60px rgba(0,0,0,.6); }
   #chat.on{ display:flex; }
   #chatHead{ display:flex; align-items:center; gap:9px; padding:10px 12px; border-bottom:1px solid var(--edge); background:linear-gradient(#2c0a0e,#1b0508); }
@@ -2442,6 +2442,71 @@ _INDEX_HTML = r"""<!doctype html>
   #refbody .nh[data-nseat]{ text-decoration:underline dotted; text-underline-offset:2px; } #refbody .nh.hdone{ text-decoration:line-through; }
   #refbody .ncond{ font:11px var(--sans); margin:2px 0 0 21px; } #refbody .ncond.yes{ color:var(--gold); } #refbody .ncond.no{ color:var(--faint); font-style:italic; }
   header .status{ transition:opacity .5s; } header .status.fading{ opacity:0; }
+
+  /* ===== Liquid Glass (⚙ → Glass: Full / Light / Off) ==========================================
+     After Apple's 2025 material. Its rules, followed here: glass is for the CONTROLS layer only —
+     header buttons, the day bar, the nomination plaque — and for transient sheets (dialogs, chat,
+     the settings popover); never for content (the log, the reference sheet, the board stay solid);
+     never glass on glass (buttons inside a glass bar are plain, dialogs sit on a dim, not a blur);
+     capsule controls; concentric corners. The look is three layers: a blurred, saturated view of
+     what's behind (backdrop-filter), a faint tint with a top sheen, and a bright rim whose
+     highlight follows the pointer. "Full" adds the lens: an SVG displacement map, made per capsule
+     size (see lgMap), bends the city at the edges. That works only in Chromium; elsewhere Full
+     acts as Light. Cost scales with area, so only the small capsules get the lens. */
+  /* Saturation is kept modest: the city's sky is already deep red, and a stronger boost turned small
+     capsules over it into solid red discs. */
+  :root{ --lg-tint:rgba(34,12,17,.36); --lg-tint-strong:rgba(26,7,11,.76); --lg-edge:rgba(255,232,205,.17);
+         --lg-blur:7px; --lg-sat:135%; --lg-bright:1.07; }
+  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn){ position:relative; }   /* the bars are already fixed/absolute */
+  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar){
+    isolation:isolate; border-radius:999px; border:1px solid var(--lg-edge);
+    background:linear-gradient(180deg, rgba(255,255,255,.14) 0%, rgba(255,255,255,.045) 42%, rgba(255,255,255,0) 58%, rgba(255,255,255,.035) 100%), var(--lg-tint);
+    -webkit-backdrop-filter:blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+            backdrop-filter:blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.30), inset 0 -1px 1px rgba(255,255,255,.06), 0 6px 22px rgba(0,0,0,.40), 0 1px 2px rgba(0,0,0,.45);
+    transition:transform .18s cubic-bezier(.3,.7,.3,1.4), filter .18s, opacity .4s ease; }
+  /* The rim: a 1px ring (masked to the border) lit from wherever the pointer is. */
+  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar)::after{
+    content:''; position:absolute; inset:-1px; border-radius:inherit; padding:1px; pointer-events:none; z-index:3;
+    background:radial-gradient(130% 120% at var(--lgx,24%) var(--lgy,0%), rgba(255,255,255,.9), rgba(255,240,220,.26) 34%, rgba(255,255,255,.05) 64%, rgba(255,235,210,.20) 100%);
+    -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite:xor; mask-composite:exclude; opacity:.7; transition:opacity .2s; }
+  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn):hover:not([disabled]){ filter:brightness(1.18); border-color:var(--lg-edge); }
+  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar):hover::after{ opacity:1; }
+  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn):active:not([disabled]){ transform:scale(.95); }   /* presses in like a droplet */
+  body.lg #ttsBtn.on{ color:var(--gold); box-shadow:inset 0 1px 0 rgba(255,255,255,.30), 0 0 14px rgba(214,175,54,.35), 0 6px 22px rgba(0,0,0,.40); }
+  /* Tinted glass for the buttons that carry meaning (Apple's "prominent" glass). */
+  body.lg .hbtn.abort{ --lg-tint:rgba(120,18,30,.30); color:#f2b7c2; }
+  body.lg .hbtn.start{ --lg-tint:rgba(30,110,40,.30); } body.lg .hbtn.end{ --lg-tint:rgba(150,30,18,.34); }
+  body.lg .hbtn.talks{ --lg-tint:rgba(30,70,110,.30); }
+  /* The day bar is ONE glass capsule; its buttons are plain shapes inside it, not more glass. */
+  body.lg #dayflow{ padding:6px 8px; gap:4px; }
+  body.lg .df-btn, body.lg .df-step{ background:transparent; border:1px solid transparent; border-radius:999px; box-shadow:none; color:var(--ink); }
+  body.lg .df-btn:hover:not(:disabled), body.lg .df-step:hover:not(:disabled){ background:rgba(255,255,255,.09); border-color:rgba(255,255,255,.10); }
+  body.lg .df-btn.stop{ background:rgba(170,40,26,.38); border-color:rgba(255,160,140,.25); color:#ffe2d0; }
+  body.lg .df-wr{ background:rgba(255,255,255,.05); border-radius:999px; }
+  body.lg .df-step:last-child{ border-radius:999px; }
+  /* The plaque always sits on the pale clock face: like Apple's glass over light content, it goes
+     darker (heavier tint, dimmed backdrop) so its gold text keeps its contrast. */
+  body.lg #nombar{ --lg-tint:rgba(24,6,10,.70); --lg-bright:.75; --lg-blur:10px; border-radius:24px; padding:9px 14px 10px; box-shadow:inset 0 1px 0 rgba(255,255,255,.30), 0 10px 34px rgba(0,0,0,.55), 0 0 30px rgba(180,50,40,.22); }
+  body.lg #nombar .nb{ border-radius:999px; background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.12); }
+  body.lg #nombar .nb.run{ background:rgba(40,120,50,.40); border-color:rgba(150,230,150,.28); }
+  body.lg #nombar .nb.mark{ background:rgba(170,40,26,.45); border-color:rgba(255,160,140,.30); }
+  /* Sheets: regular glass, heavier tint for text, concentric 26px corners around capsule buttons. */
+  body.lg :is(#overlay .panel, #chat, #settingsPanel){
+    background:linear-gradient(180deg, rgba(255,255,255,.075), rgba(255,255,255,0) 26%), var(--lg-tint-strong);
+    -webkit-backdrop-filter:blur(26px) saturate(140%) brightness(.78); backdrop-filter:blur(26px) saturate(140%) brightness(.78);   /* dimmed: text sits on it */
+    border:1px solid var(--lg-edge); border-radius:26px;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.20), inset 0 0 0 1px rgba(255,255,255,.03), 0 24px 70px rgba(0,0,0,.58); }
+  body.lg #settingsPanel{ border-radius:22px; }
+  body.lg #overlay{ -webkit-backdrop-filter:none; backdrop-filter:none; background:rgba(8,2,4,.52); }   /* a dim, not a second glass */
+  body.lg .btn{ border-radius:999px; background:linear-gradient(180deg, rgba(255,255,255,.16), rgba(255,255,255,0) 55%), rgba(165,48,34,.62);
+    border:1px solid rgba(255,170,150,.30); box-shadow:inset 0 1px 0 rgba(255,255,255,.22); }
+  body.lg .btn.ghost{ background:rgba(255,255,255,.06); border-color:rgba(255,255,255,.14); }
+  body.lg .btn:hover:not(:disabled){ filter:brightness(1.15); }
+  body.lg .tab.active{ background:linear-gradient(90deg, rgba(255,255,255,.10), rgba(255,255,255,.03)); border-radius:12px; box-shadow:inset 0 1px 0 rgba(255,255,255,.16); }
+  body.lg .preset{ border-radius:999px; }
+  /* Accessibility: more contrast → a heavier tint and a solid edge. */
+  @media (prefers-contrast: more){ body.lg{ --lg-tint:rgba(22,6,10,.82); --lg-tint-strong:rgba(18,5,8,.92); --lg-edge:rgba(255,232,205,.55); } }
   .panel.deathpanel{ width:380px; } .deathopts{ display:flex; flex-direction:column; gap:7px; margin-top:12px; } .deathopts .btn{ text-align:left; }
   .presets{ display:flex; flex-wrap:wrap; gap:6px; flex:1; align-items:center; }
   .preset{ border:1px solid #6a2a30; background:#2a0c10; color:#ffe9d6; border-radius:14px; padding:3px 10px; cursor:pointer; font:13px var(--serif); white-space:nowrap; }
@@ -2697,6 +2762,12 @@ _INDEX_HTML = r"""<!doctype html>
     <select id="bgFps" style="background:#180a0e;color:var(--gold);border:1px solid var(--gold-dim);border-radius:6px;padding:2px 4px;cursor:pointer">
       <option value="60">Smooth (60 fps)</option><option value="30">Balanced (30 fps)</option>
       <option value="15">Light (15 fps)</option><option value="0">Paused</option>
+    </select>
+  </label>
+  <label style="display:flex;gap:9px;align-items:center;margin-top:8px;color:var(--ink-dim);font-size:12.5px">
+    <span>Glass</span>
+    <select id="glassMode" style="background:#180a0e;color:var(--gold);border:1px solid var(--gold-dim);border-radius:6px;padding:2px 4px;cursor:pointer">
+      <option value="full">Full (lens)</option><option value="light">Light (blur only)</option><option value="off">Off (solid)</option>
     </select>
   </label>
   <div class="hint">Click a seat → AI turn · right-click a seat to manage. Use the &lsaquo;&nbsp;&rsaquo; tabs at the screen edges to collapse the side panels.</div>
@@ -5598,6 +5669,82 @@ window.addEventListener('blur',()=>{ cancelPhaseHold(); nConsumed=false; cancelE
 // The nominee hold is a MOUSE hold: releasing the button (anywhere) resolves it.
 window.addEventListener('mouseup', cancelNomHold);
 circleEl.addEventListener('mouseleave', cancelNomHold);
+
+
+// ---- Liquid Glass: mode, pointer-lit rim, and the lens ---------------------------------------
+// Mode: the ST's choice (⚙), else Off when the system asks for reduced transparency, else Full in
+// Chromium (the only engine that runs SVG filters as a backdrop-filter) and Light elsewhere.
+const LG_SEL='.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar';
+const lgChromium=!!(navigator.userAgentData && navigator.userAgentData.brands && navigator.userAgentData.brands.some(b=>/Chromium/.test(b.brand)));
+function lgMode(){
+  let m=null; try{ m=localStorage.getItem('botc.glass'); }catch(e){}
+  if(m==='full'||m==='light'||m==='off') return m;
+  if(window.matchMedia && matchMedia('(prefers-reduced-transparency: reduce)').matches) return 'off';
+  return lgChromium ? 'full' : 'light';
+}
+let lgCur='off';
+function lgSet(m){
+  lgCur=m; document.body.classList.toggle('lg', m!=='off');
+  const sel=$('#glassMode'); if(sel) sel.value=m;
+  document.querySelectorAll(LG_SEL).forEach(lgApply);
+}
+// The lens. A displacement map for a rounded rectangle of this exact size: within a band along the
+// edge, each pixel samples the backdrop from further in (R/G = x/y offset, 128 = none), strongest
+// at the rim, so the city bends at the glass edge the way a thick pane bends light. One map per
+// size, cached; the filter is referenced from the element's own backdrop-filter.
+const lgMaps=new Map(); let lgDefs=null;
+function lgMap(w,h,r){
+  const key=w+'x'+h+'x'+r; if(lgMaps.has(key)) return lgMaps.get(key);
+  const id='lgf'+lgMaps.size;
+  const cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+  const ctx=cv.getContext('2d'), img=ctx.createImageData(w,h), d=img.data;
+  const band=Math.max(4, Math.min(16, h*0.42)), hw=w/2, hh=h/2;
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+    const px=x+0.5-hw, py=y+0.5-hh, ax=Math.abs(px), ay=Math.abs(py);
+    const qx=ax-(hw-r), qy=ay-(hh-r);
+    let dist, nx, ny;
+    if(qx>0 && qy>0){ const L=Math.hypot(qx,qy)||1; dist=r-L; nx=Math.sign(px)*qx/L; ny=Math.sign(py)*qy/L; }
+    else if(qx>qy){ dist=hw-ax; nx=Math.sign(px); ny=0; }
+    else { dist=hh-ay; nx=0; ny=Math.sign(py); }
+    const t=Math.max(0, Math.min(1, 1-dist/band)), m=t*t;          // 0 inside, 1 at the rim
+    const i=(y*w+x)*4;
+    d[i]=Math.round(128-nx*m*127); d[i+1]=Math.round(128-ny*m*127); d[i+2]=128; d[i+3]=255;
+  }
+  ctx.putImageData(img,0,0);
+  if(!lgDefs){ lgDefs=document.createElementNS('http://www.w3.org/2000/svg','svg'); lgDefs.setAttribute('width','0'); lgDefs.setAttribute('height','0');
+    lgDefs.style.position='absolute'; lgDefs.setAttribute('aria-hidden','true'); document.body.appendChild(lgDefs); }
+  const scale=Math.round(Math.min(18, h*0.36));
+  lgDefs.insertAdjacentHTML('beforeend',
+    `<filter id="${id}" x="0" y="0" width="${w}" height="${h}" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">`
+    +`<feImage href="${cv.toDataURL()}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" result="m"/>`
+    +`<feDisplacementMap in="SourceGraphic" in2="m" scale="${scale}" xChannelSelector="R" yChannelSelector="G"/></filter>`);
+  lgMaps.set(key,id); return id;
+}
+function lgApply(el){
+  if(lgCur!=='full' || !lgChromium){ el.style.backdropFilter=''; el.style.webkitBackdropFilter=''; return; }
+  const w=Math.round(el.offsetWidth), h=Math.round(el.offsetHeight); if(w<4||h<4) return;
+  const r=Math.min(h/2, w/2, parseFloat(getComputedStyle(el).borderTopLeftRadius)||h/2);
+  const f=`url(#${lgMap(w,h,Math.round(r))}) blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright))`;
+  if(el.style.backdropFilter!==f){ el.style.backdropFilter=f; el.style.webkitBackdropFilter=f; }
+}
+// Capsules come and go (the header's buttons are re-rendered; the day bar shows and hides), so
+// each is watched for size, and the header for new ones.
+const lgRO=new ResizeObserver(es=>es.forEach(e=>lgApply(e.target)));
+function lgWatch(){ document.querySelectorAll(LG_SEL).forEach(el=>{ if(!el._lg){ el._lg=1; lgRO.observe(el); } lgApply(el); }); }
+new MutationObserver(lgWatch).observe($('#hdrctl'), {childList:true});
+// The rim's highlight follows the pointer across a capsule (one write a frame).
+let lgPt=null, lgRaf=0;
+document.addEventListener('pointermove', e=>{
+  if(lgCur==='off') return;
+  const el=e.target.closest && e.target.closest(LG_SEL); if(!el) return;
+  lgPt={el, x:e.clientX, y:e.clientY};
+  if(!lgRaf) lgRaf=requestAnimationFrame(()=>{ lgRaf=0; const p=lgPt; if(!p) return; const b=p.el.getBoundingClientRect();
+    p.el.style.setProperty('--lgx', ((p.x-b.left)/b.width*100).toFixed(1)+'%'); p.el.style.setProperty('--lgy', ((p.y-b.top)/b.height*100).toFixed(1)+'%'); });
+}, {passive:true});
+document.addEventListener('pointerout', e=>{ const el=e.target.closest && e.target.closest(LG_SEL);
+  if(el && !el.contains(e.relatedTarget)){ el.style.removeProperty('--lgx'); el.style.removeProperty('--lgy'); } });
+$('#glassMode').addEventListener('change', e=>{ try{ localStorage.setItem('botc.glass', e.target.value); }catch(_){} lgSet(e.target.value); });
+lgSet(lgMode()); lgWatch();
 
 // ---- The status line expires --------------------------------------------------------------
 // It used to keep whatever it was last told until something else spoke, so "3 hands up —
