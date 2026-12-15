@@ -215,7 +215,9 @@ def _chat_messages(alias: str, system_prompt: str, user_prompt: str) -> List[Dic
     system = [{"type": "text", "text": system_prompt, "cache_control": _EPHEMERAL}]
     head, sep, rest = user_prompt.partition(LOG_END_MARKER)
     lines = head.split("\n") if sep else []
-    full = (len(lines) - 1) // LOG_CHUNK_LINES * LOG_CHUNK_LINES   # leave >=1 line after the cut
+    # Leave >=1 line after the cut. A prompt with no log (the post-game comment) has no lines at
+    # all: -1 // 10 is -1, not 0, and cutting "-10 lines" crashed every Claude and Gemini comment.
+    full = max(0, len(lines) - 1) // LOG_CHUNK_LINES * LOG_CHUNK_LINES
     if not full:
         return [{"role": "system", "content": system}, {"role": "user", "content": user_prompt}]
     # Every block keeps its own newlines, so the blocks join back into exactly user_prompt.

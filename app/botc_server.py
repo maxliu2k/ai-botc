@@ -2018,8 +2018,10 @@ _INDEX_HTML = r"""<!doctype html>
   #square.dealt:not(.reveal) .token.hov-bot{ transform:perspective(560px) rotateX(13deg); }
   /* A dead player's token: dark-grey background (a layer over the parchment, under the art). */
   .token .dead-veil{ position:absolute; inset:0; z-index:1; pointer-events:none; background:radial-gradient(circle at 44% 36%, #4b4b53, #2b2b31 78%, #17171c); }
-  /* ...and purple once they've spent their one ghost vote, so the board shows who can still vote. */
-  .token .dead-veil.spent{ background:radial-gradient(circle at 44% 36%, #6e4596, #45265f 78%, #2a1440); }
+  /* The ghost vote, while it's unspent: a small raised hand at the top of the dead token. */
+  .token .ghostvote{ position:absolute; z-index:4; pointer-events:none; left:50%; top:5%; width:calc(19px*var(--sc,1)); height:calc(19px*var(--sc,1)); translate:-50% 0;
+    fill:none; stroke:#fff; stroke-width:2.5; stroke-linecap:round; stroke-linejoin:round; filter:drop-shadow(0 1px 2px rgba(0,0,0,.8)); }
+  .token .ghostvote .palm{ fill:#fff; stroke:none; }
   .token .ic{ position:relative; z-index:2; }
   .token.empty{ background:radial-gradient(circle at 44% 36%, #efe3c6, #b49b6a); border-color:#8a6a4a; border-style:dashed; }
   .token.facedown{ background:radial-gradient(circle at 44% 36%, #d9c8a6, #a98f66 76%); border-color:#6a5030; } .token.facedown .back{ color:#6a4a2a; font-size:26px; }
@@ -2096,6 +2098,7 @@ _INDEX_HTML = r"""<!doctype html>
      this ends, and both sit at scale 0 there, which hides the seam. */
   @keyframes handSpiral{ 0%{ transform:scale(1); } 100%{ transform:scale(0); } }
   .token .votehand.spiral{ animation:handSpiral .2s ease-in both; }
+  .token .ghostvote.reveal{ animation:swapIn .9s linear both; } .token .ghostvote.vanish{ animation:swapOut .9s linear both; }
   .token .dead-veil.reveal{ animation:swapIn .9s linear both; }   /* grey appears at the flip's edge-on point (on death) */
   .token .dead-veil.vanish{ animation:swapOut .9s linear both; }  /* old grey disappears there on revive */
   /* The outgoing face on a character change: the old art AND its old curved name together, laid over
@@ -2589,9 +2592,8 @@ _INDEX_HTML = r"""<!doctype html>
      it crisp on the frosted disc. */
   body.lg .token .ic, body.lg .rtok .rtic{ filter:brightness(1.12) saturate(1.08) drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
   body.lg .token .curve text{ fill:rgba(255,255,255,.92) !important; stroke:none; font-family:var(--sans) !important; font-weight:600 !important; letter-spacing:1.1px; }
-  /* Dead: the disc goes dark, the glyph fades; purple once the ghost vote is spent. */
   /* Dead: the token goes behind smoked, frosted glass — the art turns MONOCHROME, darker and
-     slightly soft, under a dark tint with a glass rim (purple-tinted once the ghost vote is spent).
+     slightly soft, under a dark tint with a glass rim.
      All of it lives on the veil element, raised ABOVE the art here (its backdrop-filter does the
      greying), because the veil is the one thing timed to the flip: it appears at the edge-on instant
      of a death's flip and leaves at the edge-on instant of a revive's (.reveal / .vanish). The art
@@ -2602,7 +2604,6 @@ _INDEX_HTML = r"""<!doctype html>
     background:radial-gradient(circle at 50% 30%, rgba(40,40,48,.28), rgba(6,6,10,.62) 85%);
     -webkit-backdrop-filter:grayscale(1) blur(.6px) brightness(.72); backdrop-filter:grayscale(1) blur(.6px) brightness(.72);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.16), inset 0 0 0 1px rgba(255,255,255,.07); }
-  body.lg .token .dead-veil.spent{ background:radial-gradient(circle at 50% 30%, rgba(120,84,200,.30), rgba(36,18,70,.62) 85%); }
   body.lg .token.empty{ background:rgba(255,255,255,.05); border:1.5px dashed rgba(255,255,255,.32); box-shadow:none; }
   body.lg #bluffbar .token.empty .plus{ color:rgba(255,255,255,.7); font-family:var(--sans); font-weight:300; }
   body.lg .token.facedown .back{ color:rgba(255,255,255,.75); }
@@ -3300,7 +3301,7 @@ function clearGrim(){
     revealMode=false; revealed.clear(); revealVictor=null; document.body.classList.remove('reveal');
     fireworksStop(); const _fc2=$('#firecanvas'); if(_fc2) _fc2.classList.remove('on');
     Object.values(seats).forEach(s=>{ s.character=null; s.believed=null; s.alive=true; s.is_ghost=false; s.ghost_vote=true; delete s.alignment; });
-    reminderTokens=[]; bluffs=[]; redHerring=null; pendingAnim={}; nomination=null; nomPending=null; blockSeat=null; blockVotes=0;
+    reminderTokens=[]; bluffs=[]; redHerring=null; pendingAnim={}; liveAnim={}; nomination=null; nomPending=null; blockSeat=null; blockVotes=0;
     clearTimeout(flyT); flyingRm=null; $('#rmfly').innerHTML='';   // a stale flyingRm would hide a chip for good
     dealt=false; squareEl.classList.remove('dealt');
     layoutCircle(); renderHub(null);
@@ -3549,23 +3550,50 @@ const RSCALE=1.4;
 // rebuilds a vote at 15 players). A full rebuild also restarted any token animation still in flight
 // on seats that hadn't changed at all. A different seat count rebuilds whole, as before.
 let seatHtmlCache=[];
-function patchSeats(ids, htmls){
+// `fresh`: seats whose flip starts with this render; they're always redrawn, so it starts from 0
+// even when the markup happens to match. Returns the seats that were redrawn.
+function patchSeats(ids, htmls, fresh){
   const kids=circleEl.children;
   if(kids.length!==htmls.length || seatHtmlCache.length!==htmls.length){
-    circleEl.innerHTML=htmls.join(''); seatHtmlCache=htmls.slice(); return;
+    circleEl.innerHTML=htmls.join(''); seatHtmlCache=htmls.slice(); return ids.slice();
   }
-  const tpl=document.createElement('template');
+  const tpl=document.createElement('template'), drawn=[];
   for(let i=0;i<htmls.length;i++){
-    if(htmls[i]===seatHtmlCache[i] && kids[i] && kids[i].dataset.seat===String(ids[i])) continue;
+    if(htmls[i]===seatHtmlCache[i] && kids[i] && kids[i].dataset.seat===String(ids[i]) && !fresh.has(ids[i])) continue;
     tpl.innerHTML=htmls[i];
     const el=tpl.content.firstElementChild; if(el) circleEl.replaceChild(el, kids[i]);
-    seatHtmlCache[i]=htmls[i];
+    seatHtmlCache[i]=htmls[i]; drawn.push(ids[i]);
   }
+  return drawn;
+}
+// Flips in flight: seat -> {an, t0, end}. pendingAnim only STARTS a flip. The board is redrawn for
+// all sorts of reasons while one plays (above all the server's echo of the click that caused it,
+// ~20 ms later), and a redraw without the flip used to cancel it: the skull popped in on a token
+// that never turned. Now a flip is drawn until its time is up, and a token that does have to be
+// redrawn half way picks its flip up where it was.
+const GHOST_HAND='<path d="M7.4 12.5V7.2M10.6 11.5V4.9M13.8 11.5V5.3M17 12.5V7.6"/><path d="M4.6 12.6l3 4.2c1 2.3 2.6 3.4 5 3.4 2.9 0 4.9-2 4.9-5v-3.4"/><path class="palm" d="M6 11.2h12.4v4c0 3-2.3 5.2-5.5 5.2-2.3 0-4-1-5-3.2z"/>';
+let liveAnim={}, liveT=0;
+const FLIP_ANIMS=new Set(['tokDeal','dealBorder','dealBorderLg','faceIn','tokKill','tokChange','borderFlip','textFlip','swapIn','swapOut']);
+function startFlips(now){   // returns the seats whose flip starts now
+  const fresh=new Set();
+  for(const k in pendingAnim){ const s=+k, an=pendingAnim[k]; fresh.add(s);
+    liveAnim[s]={an, t0:now, end:now+(an.delay||0)+(an.type==='deal'?DEAL_MS:FLIP_MS)}; }
+  for(const k in liveAnim) if(now>=liveAnim[k].end || !seats[k]) delete liveAnim[k];
+  pendingAnim={};   // one-shot: consumed by this render
+  return fresh;
+}
+function resumeFlips(ids, drawn, fresh, now){
+  drawn.forEach(s=>{ const l=liveAnim[s]; if(!l || fresh.has(s)) return;
+    const tok=circleEl.children[ids.indexOf(s)].querySelector('.token'); if(!tok) return;
+    tok.getAnimations({subtree:true}).forEach(a=>{ if(FLIP_ANIMS.has(a.animationName)) a.currentTime=now-l.t0; }); });
+  clearTimeout(liveT);   // and one clean render once the last of them has landed
+  const ends=Object.values(liveAnim).map(l=>l.end);
+  if(ends.length) liveT=setTimeout(()=>layoutCircle(), Math.max(...ends)-now+SETTLE_PAD_MS);
 }
 function layoutCircle(){
   // During a history replay the board is drawn once at the end (see flushReplay), not after every
   // event; animations from the past aren't replayed either.
-  if(replaying){ replayDeferred.add('layout'); pendingAnim={}; if(nomination) nomination.freshMark=null; return; }
+  if(replaying){ replayDeferred.add('layout'); pendingAnim={}; liveAnim={}; if(nomination) nomination.freshMark=null; return; }
   const W=squareEl.clientWidth, H=squareEl.clientHeight;
   const ids=Object.keys(seats).map(Number).sort((a,b)=>a-b), n=ids.length; if(!n){ circleEl.innerHTML=''; seatHtmlCache=[]; handsEl.innerHTML=''; if(ticksEl) ticksEl.innerHTML=''; return; }
   // Scale tokens/avatars to the seat spacing. The upper clamp is 1.0 — the
@@ -3610,10 +3638,11 @@ function layoutCircle(){
   { const bb=squareEl.getBoundingClientRect();
     window.__boardGeo={x:bb.left+cx, y:bb.top+cy, r:R, tok:TOK}; }
   drawTicks(cx, cy, R, scale);
+  const now=performance.now(), fresh=startFlips(now);
   const seatHtml=ids.map((seat,i)=>{
     const s=seats[seat], ang=-Math.PI/2 + i*2*Math.PI/n, co=Math.cos(ang), so=Math.sin(ang);
     const ax=cx+R*co, ay=cy+R*so;                              // avatar (square) centre, on the ring
-    const an=pendingAnim[seat];
+    const an=liveAnim[seat]&&liveAnim[seat].an;
     // Voting state, needed early: it decides whether the role is drawn at all.
     const facing=!!(an&&an.type==='face'), unfacing=!!(an&&an.type==='unface');
     const facedNow=!!(nomination && nomination.faced);
@@ -3632,8 +3661,13 @@ function layoutCircle(){
     const dead=s.alive?'':' dead';
     // Dead player: a dark-grey layer over the token (revealed/vanished at the flip's edge-on point).
     let deadVeil='';
-    if(!s.alive) deadVeil=`<div class="dead-veil${s.ghost_vote===false?' spent':''}${an&&an.type==='kill'?' reveal':''}"></div>`;   // dead: grey; purple once the ghost vote is spent
-    else if(an&&an.type==='revive') deadVeil=`<div class="dead-veil vanish"></div>`;              // revived: old grey fades off mid-flip
+    // Every dead token looks the same; one that still HAS its ghost vote carries a small raised hand,
+    // and loses it when the vote is spent. (A vote in progress shows its own flag instead.)
+    const ghostUp = (facedNow && nomination.votes.has(seat)) || (unfacing && an.up);
+    const hand=c=>`<svg class="ghostvote${c}" viewBox="0 0 24 24">${GHOST_HAND}</svg>`;
+    if(!s.alive){ const c=an&&an.type==='kill'?' reveal':'';
+      deadVeil=`<div class="dead-veil${c}"></div>`+(s.ghost_vote!==false && !ghostUp && shown ? hand(c) : ''); }
+    else if(an&&an.type==='revive') deadVeil=`<div class="dead-veil vanish"></div>`+(an.ghost?hand(' vanish'):'');              // revived: old grey fades off mid-flip
     // A token still in the air has no chip yet — drop exactly ONE match, so placing a second copy
     // of something the seat already holds still shows the first.
     const chipList=(byseat[seat]||[]).slice();
@@ -3666,7 +3700,7 @@ function layoutCircle(){
     else if(revealMode){ tokClass='token'; tokInner=''; }
     else { tokClass='token facedown'; tokInner='<span class="back">&#10086;</span>'; }
     if(!showRole) tokInner='';   // faced: blank parchment, nothing on it
-    const tokTitle=cid?`${nameOf(cid)} — top: kill/revive · bottom: add reminder · right-click: change character / flip alignment`:'';
+    const tokTitle=cid?`${nameOf(cid)}${s.alive?'':s.ghost_vote===false?' (dead, ghost vote used)':' (dead, still has a ghost vote)'} — top: kill/revive · bottom: add reminder · right-click: change character / flip alignment`:'';
     const animCls=an?` anim-${an.type}`:''; const animSty=(an&&an.delay)?`;--dd:${an.delay}ms`:'';
     // Old/new colours for the hard-swap at the flip's edge-on (border on alignment change, text on kill/revive).
     let varSty='';
@@ -3699,6 +3733,8 @@ function layoutCircle(){
     // every flip the way the face does. Three ways it draws:
     //   fresh   — this seat was just marked: swaps IN on the flip that lands the block.
     //   leaving — its block just ended (death / night falls): swaps OUT on that removal flip.
+    //             (Knocked off by a VOTE, it needs no exit: the token is on its blank face by then,
+    //             and simply turns back over without it.)
     //   ride    — already on the block while a LATER nomination flips the table: it turns away with
     //             the role as the token goes to its blank voting face, and returns when it flips home.
     // While a vote sits faced (blank faces up, needle sweeping) the character face — and so the skull
@@ -3725,12 +3761,11 @@ function layoutCircle(){
     if(nomPending===seat) nomCls+=' nom-arm';
     // data-evil marks the seats a demon bluff may be dropped on — only evil players claim one.
     const isEvil=String(s.alignment||'').toLowerCase()==='evil';
-    return `<div class="seat${dead}${nomCls}${onBlock?' on-block':''}" data-seat="${seat}"${!s.character?' data-empty="1"':''}${isEvil?' data-evil="1"':''} style="left:${ax}px;top:${ay}px">${av}${lbl}${tok}${chips}</div>`;
+    return `<div class="seat${dead}${nomCls}${onBlock&&!freshBlock?' on-block':''}" data-seat="${seat}"${!s.character?' data-empty="1"':''}${isEvil?' data-evil="1"':''} style="left:${ax}px;top:${ay}px">${av}${lbl}${tok}${chips}</div>`;
   });
-  patchSeats(ids, seatHtml);
+  resumeFlips(ids, patchSeats(ids, seatHtml, fresh), fresh, now);
   renderHands();
   updateFire();    // the centre burns hotter as the game closes in
-  pendingAnim={};  // animations are one-shot; consumed by this render
   if(nomination) nomination.freshMark=null;   // ditto the tally's grow-in
   paintSeatStates();   // this render replaced the avatars — re-apply waiting/speaking state
 }
@@ -3914,14 +3949,13 @@ const faceFlipMs=()=> (Math.max(1,Object.keys(seats).length)-1)*FACE_STAGGER_MS 
 // from nomination.faced; this only drives the one-shot flip between the two.
 // `marks` matters on the way back: a seat the needle already counted is showing a number, not a
 // hand, and re-drawing a hand on it would make one pop back into existence mid-flip.
-function flipFaces(kind, votes, marks, newBlock, oldBlock){
+function flipFaces(kind, votes, marks, newBlock){
   pendingAnim={};
   Object.keys(seats).map(Number).sort((a,b)=>a-b).forEach((s,i)=>{
     pendingAnim[s] = kind==='face' ? {type:'face', delay:i*FACE_STAGGER_MS}
                                    : {type:'unface', up:votes.has(s),
                                       n:(marks&&marks[s])?marks[s].n:null,
                                       newBlock:(newBlock!=null && s===newBlock),
-                                      blockOut:(oldBlock!=null && s===oldBlock && s!==newBlock),   // its skull swaps out
                                       delay:i*FACE_STAGGER_MS};
   });
   layoutCircle();
@@ -4026,14 +4060,10 @@ function endNomination(newBlock, oldBlock, info){
   nomination=null; renderNomination();
   discNomResume();   // nomination resolved (Mark or Close) — the discussion takes the floor back
   nomsAfterNomination();     // ...or the nomination pass waits for "Next nomination"
-  if(info.tie && info.prevBlock!=null){
-    // A tie empties the block. Take the old skull off once any flip-back has landed. Only the
-    // seat goes: blockVotes stays as the count a later nominee has to beat.
-    const was=info.prevBlock;
-    setTimeout(()=>{ if(blockSeat!==was) return; pendingAnim={}; pendingAnim[was]={type:'blockout', blockOut:true};
-      blockSeat=null; layoutCircle(); }, faced?FLIP_MS+SETTLE_PAD_MS+60:0);
-  }
-  if(faced){ flipFaces('unface', votes, marks, newBlock, oldBlock); return; }  // the vote's flip-back carries the skulls
+  // A tie empties the block. Only the seat goes: blockVotes stays as the count a later nominee has
+  // to beat. The skull isn't on the blank voting face, so the seat turns back over without it.
+  if(info.tie && info.prevBlock!=null) blockSeat=null;
+  if(faced){ flipFaces('unface', votes, marks, newBlock); return; }  // the vote's flip-back carries the new skull
   // No vote was run, so there's no flip-back — drive a bare flip on the marked token(s) directly, so
   // the skull still swaps IN on the new one and OUT on any it replaced (both flip when re-marking).
   if(newBlock!=null){
@@ -4345,6 +4375,10 @@ function streamEnd(evt){
     return;
   }
   if(st&&st.span){ st.span.textContent=text; st.span.classList.remove('streaming'); }
+  if(st && !text && st.kind!=='chat'){   // the call failed: no empty "Flash:" line, and nothing cached, so a click asks again
+    const line=st.span&&st.span.closest('.line'); if(line) line.remove();
+    delete streamState[evt.id]; return;
+  }
   if(st){
     if(st.kind==='postgame'){ postgameComments[st.seat]=text; }
     else if(st.kind==='chat'){ chatStreamFinal(st.seat, text); }
@@ -5633,7 +5667,7 @@ async function postGameComment(seat){
   postgamePending.add(seat);
   try{
     const r=await fetch('/st/ai/postgame',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({seat})});
-    if(!r.ok){ const d=await r.json(); statusEl.textContent='post-game: '+(d.error||r.status); }
+    if(!r.ok){ const d=await r.json(); statusEl.textContent=`${aliasOf(s.name)}'s comment failed; click them to try again. (${d.error||r.status})`; }
     // success: the stream (streamStart/Delta/End) renders + caches the comment
   }catch(e){ statusEl.textContent='post-game error: '+e; }
   finally{ postgamePending.delete(seat); }
@@ -6273,7 +6307,7 @@ function handle(evt){
           if(p.seat===blockSeat){ pendingAnim[p.seat].blockOut=true; blockSeat=null; blockVotes=0; } }     // ...and if they were marked, the skull leaves on that same flip
         else if(prev.dies_at_dawn && !p.dies_at_dawn && p.alive===false)                                  // a held night death has landed at dawn
           add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> died in the night.`);
-        else if(prev.alive===false && p.alive===true){ pendingAnim[p.seat]={type:'revive'};               // revived: flip + grey background vanishes mid-flip
+        else if(prev.alive===false && p.alive===true){ pendingAnim[p.seat]={type:'revive', ghost:prev.ghost_vote!==false};               // revived: flip + grey background vanishes mid-flip
           // Usually undoing a misclick. Say so, or the log keeps a death that the server has dropped.
           // (A held night death undone before dawn was never logged, so there's nothing to take back.)
           if(!prev.dies_at_dawn) add('action', `&#8634; <b>${esc(aliasOf(p.name))}</b> is alive again.`); }

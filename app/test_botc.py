@@ -1187,6 +1187,9 @@ def test_cache_breakpoints_rebuild_the_prompt_exactly():
         if prev:                                              # earlier chunks are byte-identical turn to turn
             assert [b["text"] for b in user[:len(prev) - 1]] == [b["text"] for b in prev[:-1]]
         prev = user
+    # A prompt with no log in it (the post-game comment) goes through whole. It used to crash.
+    for alias in sorted(avalon.CACHE_HINT_ALIASES):
+        assert avalon._chat_messages(alias, sys_p, "post-game banter")[1]["content"] == "post-game banter"
     plain = avalon._chat_messages("Grok", sys_p, turn(30))    # self-caching providers: untouched
     assert plain[1]["content"] == turn(30) and plain[0]["content"] == sys_p
 
