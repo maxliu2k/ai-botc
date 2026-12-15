@@ -41,7 +41,11 @@ PROCEDURE = (
     "nominated only once a day. Never try to nominate during discussion: you'll be asked. "
     "Public one-shot abilities are used out "
     "loud in the town square, never as hidden actions — the Slayer's shot is spoken: "
-    "'I claim Slayer and shoot <name>.' The Storyteller hears it and resolves what happens."
+    "'I claim Slayer and shoot <name>.' The Storyteller hears it and resolves what happens. "
+    "Any living player may say it, whatever they really are: a bluffed shot is legal. Each player "
+    "shoots at most once a game. The Storyteller only ever answers that the target dies or that "
+    "nothing happens, never why, so nothing happening fits a target who isn't the Demon, a drunk or "
+    "poisoned Slayer, and a bluff alike."
 )
 def _pronoun_note() -> str:
     # The colour seats' pronouns follow their ElevenLabs voices (model_registry), so what a
@@ -118,7 +122,9 @@ EVIL_PLAYBOOK = (
     "alive to be executed. If your claimed role gets information, invent information that fits its "
     "ability exactly, and keep it consistent day to day; sloppy fake info "
     "is what exposes evil. Avoid fitting other people's information too neatly: the town notices. A "
-    "Minion can offer itself up for execution to buy the Demon trust."
+    "Minion can offer itself up for execution to buy the Demon trust. A Slayer bluff can be acted "
+    "out: shoot someone in public and nothing happens, just like a real Slayer's miss. It commits you "
+    "to the claim, and a real Slayer may be there to contradict it."
 )
 _KILL_TIP = ("Strong Demons usually kill someone nobody is talking about and leave the town's "
              "suspects alive as frames, unless someone's information is closing in on them.\n")
@@ -484,6 +490,12 @@ def _seat_status(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
             for e in obs["my_night_info"]
         ]
     me = game.player(player_id)
+    if me.alive and me.believed_character == "slayer":
+        # Discussion prompts lean towards staying quiet, and a shot left unsaid is a shot lost.
+        ctx["your_slayer_shot"] = (
+            "Used. You can't shoot again." if game.has_shot(player_id) else
+            "Not used yet. You take it by saying it out loud in the town square by day: 'I claim Slayer "
+            "and shoot <name>.' Whether, when and at whom is your decision.")
     if not me.alive:
         ctx["you_are_dead"] = ("You are dead, a ghost. You still talk, share what you learned and take "
                                "part in whispers; you can't nominate; your one ghost vote is "

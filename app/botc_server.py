@@ -846,6 +846,10 @@ def _st_snapshot(game: "botc.BotcGame") -> Dict[str, Any]:
         # Who was executed on the day just gone (or today): the Undertaker only wakes after one.
         "executed_today": [d["player_id"] for d in st.deaths_history
                            if d.get("cause") == "execution" and d.get("day_number") == st.day_number],
+        # The Slayer shot waiting for a ruling, with what the grimoire says about it.
+        "shot": ({**st.pending_shot, **game.slayer_reading(st.pending_shot["shooter"], st.pending_shot["target"])}
+                 if st.pending_shot else None),
+        "have_shot": [p.player_id for p in st.players if game.has_shot(p.player_id)],
         # The block used to live only in the page, so a reload or a reconnect quietly dropped it:
         # the skull vanished and the next vote was judged against an empty block. The tally can
         # outlive the seat: after a tie the block is empty but the count to beat stays.
@@ -887,6 +891,20 @@ def _shown_block(game: "botc.BotcGame") -> Dict[str, Any]:
 
 def _emit_st(game: "botc.BotcGame") -> None:
     emit("st_state", **_st_snapshot(game))
+
+
+def _hear_shot(game: "botc.BotcGame", seat: int, text: str) -> bool:
+    """After a seat speaks in public: if it took a Slayer shot (real or bluffed), put the shot in
+    front of the Storyteller. True tells the page to hold the floor until it's ruled on."""
+    st = game.state
+    if st.pending_shot or st.game_over or "NIGHT" in st.current_phase:
+        return False
+    target = botc.heard_slayer_shot(game, seat, text)
+    if target is None:
+        return False
+    game.st_open_shot(seat, target)
+    _emit_st(game)
+    return True
 
 
 @app.post("/st/new")
@@ -1011,6 +1029,8 @@ async def st_op(req: Request) -> JSONResponse:
         elif op == "set_red_herring":
             game.st_set_red_herring(body.get("seat"))
         elif op == "toggle_phase":
+            if game.state.pending_shot:
+                return JSONResponse({"error": "rule on the Slayer shot first"}, status_code=409)
             if STATE.get("ai_busy"):   # whispers or dawn words mid-run would land in the wrong phase
                 return JSONResponse({"error": "AI turns are still running (whispers or dawn words). "
                                      "Wait for them, or press Stop, then change the phase."}, status_code=409)
@@ -1044,7 +1064,14 @@ async def st_op(req: Request) -> JSONResponse:
             game.st_record_nomination(int(body["nominator"]), int(body["nominee"]),
                                       list(body.get("voters") or []), bool(body.get("on_block")),
                                       clear_block=bool(body.get("clear_block")))
+        elif op == "open_shot":   # the ST calls a shot the page didn't hear
+            game.st_open_shot(int(body["shooter"]), int(body["target"]))
+        elif op == "rule_shot":   # dies: true / false, or null for "that wasn't a shot"
+            entry = game.st_rule_shot(body.get("dies"))
+            if entry:
+                emit("public", entry=entry)
         elif op == "declare_winner":
+            game.state.pending_shot = None
             game.declare_winner(body["team"], body.get("reason", "storyteller"))
         else:
             return JSONResponse({"error": f"unknown op '{op}'"}, status_code=400)
@@ -1137,9 +1164,11 @@ async def st_ai_speak(req: Request) -> JSONResponse:
     except Exception as exc:  # no fallback — surface the real model failure
         LOGGER.exception("AI speak failed (seat=%s)", seat)
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=502)
+    shot = False
     if text:
         game.append_public(seat, text, "speak")   # game state; the line rendered via the stream
-    return JSONResponse({"ok": True, "seat": seat, "name": game.player(seat).name, "text": text})
+        shot = _hear_shot(game, seat, text)
+    return JSONResponse({"ok": True, "seat": seat, "name": game.player(seat).name, "text": text, "shot": shot})
 
 
 @app.post("/st/ai/nominate")
@@ -1565,6 +1594,8 @@ async def st_ai_discussion_next(req: Request) -> JSONResponse:
         return JSONResponse({"error": "no editable game — call /st/new first"}, status_code=400)
     if not d:
         return JSONResponse({"error": "no discussion open — call /st/ai/discussion/start"}, status_code=409)
+    if game.state.pending_shot:
+        return JSONResponse({"error": "rule on the Slayer shot first"}, status_code=409)
     if not game.living_ids():
         return JSONResponse({"ok": True, "done": True, "reason": "no living players"})
 
@@ -1593,10 +1624,13 @@ async def st_ai_discussion_next(req: Request) -> JSONResponse:
         emit("ai_error", where="discussion", seat=seat, message=f"{type(exc).__name__}: {exc}")
         return JSONResponse({"ok": True, "done": False, "text": "", "error": str(exc), "turn": d["turn"], **turn})
 
+    shot = False
     if text:
         game.append_public(seat, text, "speak")   # game state; the line rendered via the stream
         square.heard(seat, text, {p.player_id: p.name for p in game.state.players if p.alive})
-    return JSONResponse({"ok": True, "done": False, "text": text, "passed": not text, "turn": d["turn"], **turn})
+        shot = _hear_shot(game, seat, text)
+    return JSONResponse({"ok": True, "done": False, "text": text, "passed": not text, "turn": d["turn"],
+                         "shot": shot, **turn})
 
 
 @app.post("/st/ai/discussion/end")
@@ -2306,6 +2340,19 @@ _INDEX_HTML = r"""<!doctype html>
   #nombar .nb.run{ background:#233a23; border-color:#3f6b3f; color:#d8f0d8; } #nombar .nb.run:hover{ background:#2d4a2d; }
   #nombar .nb.mark{ background:#5a1810; border-color:var(--blood-lt); color:#ffdcc0; } #nombar .nb.mark:hover{ background:#6e1e14; }
   #nombar .nb[disabled]{ opacity:.45; cursor:default; border-color:var(--edge); }
+  /* A Slayer shot waiting for a ruling: the same plaque, in the same place. It outranks a
+     nomination (a shot can be taken in an accusation or a defence), so that one hides under it. */
+  #shotbar{ position:absolute; top:50%; left:50%; translate:-50% -50%; z-index:10; width:max-content; max-width:min(270px,44%); text-align:center; display:none;
+    background:linear-gradient(rgba(30,8,11,.97),rgba(16,4,6,.98)); border:1px solid var(--blood-lt); border-radius:10px; padding:9px 13px 10px;
+    box-shadow:0 10px 34px rgba(0,0,0,.72), 0 0 30px rgba(180,50,40,.25); }
+  #shotbar.on{ display:block; } #shotbar.on ~ #nombar{ visibility:hidden; }
+  #shotbar .shtitle{ font:600 14px var(--serif); color:var(--gold); } #shotbar .shtitle b{ color:#ffcf8c; }
+  #shotbar .shwhy{ margin-top:3px; font:400 11.5px/1.35 var(--sans); color:var(--ink-dim); }
+  #shotbar .shbtns{ margin-top:8px; display:flex; flex-wrap:wrap; gap:5px; justify-content:center; }
+  #shotbar .nb{ cursor:pointer; border-radius:8px; padding:6px 12px; font:600 12.5px var(--sans); border:1px solid var(--edge); background:#2a0e12; color:var(--ink); }
+  #shotbar .nb:hover:not([disabled]){ border-color:var(--gold-dim); } #shotbar .nb[disabled]{ opacity:.45; cursor:default; }
+  #shotbar .nb.sug{ background:#5a1810; border-color:var(--gold); color:#ffdcc0; }
+  #shotbar .nb.no{ background:transparent; border-color:transparent; color:var(--ink-dim); font-weight:400; padding:3px 12px; }
   /* The same buttons in an overlay panel (the reminder-text prompt). The rules above are scoped to
      #nombar, so without these the panel's Place/Cancel fall back to unstyled browser grey — the one
      off-theme spot on the board. Place reads as a green confirm, matching Run/AI-votes. */
@@ -2385,7 +2432,7 @@ _INDEX_HTML = r"""<!doctype html>
   .panel{ position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:linear-gradient(#2a0c10,#1a0609); border:1px solid var(--gold-dim); border-radius:12px; padding:18px; max-height:84vh; overflow-y:auto; width:580px; max-width:92vw; box-shadow:0 22px 70px rgba(0,0,0,.8); }
   .panel h3{ margin:0 0 12px; color:var(--gold); font:600 17px var(--serif); }
   .picker{ display:flex; flex-wrap:wrap; gap:6px; }
-.algrow{ margin:0 0 12px; }
+.algrow{ margin:0 0 12px; display:flex; gap:8px; }
   .algbtn{ display:flex; flex-direction:column; align-items:flex-start; gap:1px; width:100%; cursor:pointer;
     border-radius:8px; padding:8px 13px; border:1px solid var(--edge); background:linear-gradient(#33121a,#230b10);
     color:var(--ink); font:600 13px var(--sans); text-align:left; transition:border-color .12s, background .12s; }
@@ -2470,7 +2517,7 @@ _INDEX_HTML = r"""<!doctype html>
   :root{ --lg-tint:rgba(34,12,17,.36); --lg-tint-strong:rgba(26,7,11,.76); --lg-edge:rgba(255,232,205,.17);
          --lg-blur:7px; --lg-sat:135%; --lg-bright:1.07; }
   body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn){ position:relative; }   /* the bars are already fixed/absolute */
-  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar){
+  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar,#shotbar){
     isolation:isolate; border-radius:999px; border:1px solid var(--lg-edge);
     background:linear-gradient(180deg, rgba(255,255,255,.14) 0%, rgba(255,255,255,.045) 42%, rgba(255,255,255,0) 58%, rgba(255,255,255,.035) 100%), var(--lg-tint);
     -webkit-backdrop-filter:blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
@@ -2478,12 +2525,12 @@ _INDEX_HTML = r"""<!doctype html>
     box-shadow:inset 0 1px 0 rgba(255,255,255,.30), inset 0 -1px 1px rgba(255,255,255,.06), 0 6px 22px rgba(0,0,0,.40), 0 1px 2px rgba(0,0,0,.45);
     transition:transform .18s cubic-bezier(.3,.7,.3,1.4), filter .18s, opacity .4s ease; }
   /* The rim: a 1px ring (masked to the border) lit from wherever the pointer is. */
-  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar)::after{
+  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar,#shotbar)::after{
     content:''; position:absolute; inset:-1px; border-radius:inherit; padding:1px; pointer-events:none; z-index:3;
     background:radial-gradient(130% 120% at var(--lgx,24%) var(--lgy,0%), rgba(255,255,255,.9), rgba(255,240,220,.26) 34%, rgba(255,255,255,.05) 64%, rgba(255,235,210,.20) 100%);
     -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite:xor; mask-composite:exclude; opacity:.7; transition:opacity .2s; }
   body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn):hover:not([disabled]){ filter:brightness(1.18); border-color:var(--lg-edge); }
-  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar):hover::after{ opacity:1; }
+  body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar,#shotbar):hover::after{ opacity:1; }
   body.lg :is(.hbtn,#costBtn,#ttsBtn,#settingsBtn):active:not([disabled]){ transform:scale(.95); }   /* presses in like a droplet */
   body.lg #ttsBtn.on{ color:var(--gold); box-shadow:inset 0 1px 0 rgba(255,255,255,.30), 0 0 14px rgba(214,175,54,.35), 0 6px 22px rgba(0,0,0,.40); }
   /* Tinted glass for the buttons that carry meaning (Apple's "prominent" glass). */
@@ -2656,6 +2703,15 @@ _INDEX_HTML = r"""<!doctype html>
   body.lg .btn.ghost{ background:rgba(255,255,255,.08); border-color:rgba(255,255,255,.14); }
   :root{ --lg-tint:rgba(40,40,48,.34); --lg-tint-strong:rgba(24,24,30,.74); }
   body.lg #nombar{ --lg-tint:rgba(22,22,28,.74); }
+  .algbtn i{ font-style:normal; }
+  body.lg .algbtn{ background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:9px 14px; color:var(--ink); font-family:var(--sans); }
+  body.lg .algbtn:hover{ background:rgba(255,255,255,.14); border-color:rgba(255,255,255,.26); }
+  body.lg .algbtn b{ color:#fff; } body.lg .algbtn span{ color:var(--ink-dim); }
+  body.lg #shotbar{ --lg-tint:rgba(22,22,28,.80); --lg-bright:.75; --lg-blur:10px; border-radius:24px; padding:11px 16px 11px; }
+  body.lg #shotbar .shtitle, body.lg #shotbar .shtitle b{ color:#fff; font-family:var(--sans); } body.lg #shotbar .shtitle{ font-weight:500; }
+  body.lg #shotbar .nb{ border-radius:999px; background:rgba(255,255,255,.09); border-color:rgba(255,255,255,.14); }
+  body.lg #shotbar .nb.sug{ background:linear-gradient(180deg, rgba(255,255,255,.18), rgba(255,255,255,0) 60%), var(--good); border-color:rgba(255,255,255,.25); color:#fff; }
+  body.lg #shotbar .nb.no{ background:transparent; border-color:transparent; }
   /* Accessibility: more contrast → a heavier tint and a solid edge. */
   @media (prefers-contrast: more){ body.lg{ --lg-tint:rgba(22,6,10,.82); --lg-tint-strong:rgba(18,5,8,.92); --lg-edge:rgba(255,232,205,.55); } }
   .panel.deathpanel{ width:380px; } .deathopts{ display:flex; flex-direction:column; gap:7px; margin-top:12px; } .deathopts .btn{ text-align:left; }
@@ -2927,7 +2983,7 @@ _INDEX_HTML = r"""<!doctype html>
 <button id="rcolToggle" class="coltoggle" title="Collapse / expand the reference panel" aria-label="Toggle right panel">&rsaquo;</button>
 <main>
   <div id="ref"><div class="tabs"><button class="tab active" data-t="script">Full script</button><button class="tab" data-t="first">First night</button><button class="tab" data-t="other">Other nights</button></div><div class="body" id="refbody"><span class="muted">Loading reference...</span></div></div>
-  <div id="square"><svg id="mandala" width="440" height="440" viewBox="0 0 440 440"></svg><svg id="ticks"></svg><svg id="hands"></svg><div id="embers"></div><canvas id="firecanvas"></canvas><canvas id="raincanvas"></canvas><div id="lightning"></div><div id="circle"></div><div id="rmfly"></div><div id="bubbles"></div><div class="hub" id="hub"></div><div id="bluffbar"></div><div id="daybox"></div><div id="phasehold"><span>Hold to change phase</span><div class="track"><div class="fill"></div></div></div><div id="nombar"></div></div>
+  <div id="square"><svg id="mandala" width="440" height="440" viewBox="0 0 440 440"></svg><svg id="ticks"></svg><svg id="hands"></svg><div id="embers"></div><canvas id="firecanvas"></canvas><canvas id="raincanvas"></canvas><div id="lightning"></div><div id="circle"></div><div id="rmfly"></div><div id="bubbles"></div><div class="hub" id="hub"></div><div id="bluffbar"></div><div id="daybox"></div><div id="phasehold"><span>Hold to change phase</span><div class="track"><div class="fill"></div></div></div><div id="shotbar"></div><div id="nombar"></div></div>
   <div id="logcol"><div id="log"></div><div id="stpub"><textarea id="stpubText" rows="1" placeholder="Speak to the table…"></textarea><button class="btn" id="stpubSend">Post</button></div></div>
 </main>
 <div id="thinkbar"></div>
@@ -2939,7 +2995,7 @@ _INDEX_HTML = r"""<!doctype html>
 <script>
 const $=s=>document.querySelector(s);
 const circleEl=$('#circle'), hubEl=$('#hub'), logEl=$('#log'), statusEl=$('#status'), overlay=$('#overlay'), squareEl=$('#square');
-const bluffbarEl=$('#bluffbar'), dayboxEl=$('#daybox'), nombarEl=$('#nombar'), handsEl=$('#hands'), ticksEl=$('#ticks'), phaseHoldEl=$('#phasehold');
+const bluffbarEl=$('#bluffbar'), dayboxEl=$('#daybox'), nombarEl=$('#nombar'), shotbarEl=$('#shotbar'), handsEl=$('#hands'), ticksEl=$('#ticks'), phaseHoldEl=$('#phasehold');
 // Hour ticks for the clock face — 12 marks, majors at 12/3/6/9. Drawn in px at
 // the live token ring by layoutCircle, in the #ticks SVG (z 1) so they sit IN
 // FRONT of the gear train but behind the tokens. Replaces the old 3D dial
@@ -4021,12 +4077,14 @@ function clearBlock(){ blockSeat=null; blockVotes=0; }
 // one flaky model must not strand the whole nomination.
 async function nomSpeech(seat, ctx, label){
   statusEl.textContent=label;
-  const n0=ttsEnqueued;
+  const n0=ttsEnqueued; let d={};
   try{
-    await fetch('/st/ai/speak',{method:'POST',headers:{'Content-Type':'application/json'},
+    const r=await fetch('/st/ai/speak',{method:'POST',headers:{'Content-Type':'application/json'},
                                 body:JSON.stringify({seat, context:ctx})});
+    d=await r.json();
   }catch(e){ console.warn('nomination speech failed', e); }
   await speechStarted(n0);
+  await shotRuled(d.shot);   // a Slayer shot taken in the speech is settled before the rite goes on
 }
 async function runVote(){
   if(!nomination || nomination.running || nomination.faced || nomination.prelude) return;
@@ -4549,7 +4607,7 @@ function followPhase(prev, st){
 }
 
 /* overlays */
-function closeOverlay(){ overlay.classList.remove('on'); overlay.innerHTML=''; if(typeof talksView!=='undefined') talksView=null;
+function closeOverlay(){ if(demonAsk && overlay.querySelector('.demonpanel')) demonAsk=false; overlay.classList.remove('on'); overlay.innerHTML=''; if(typeof talksView!=='undefined') talksView=null;
   if(typeof costView!=='undefined'){ costView=false; const t=document.getElementById('costTip'); if(t) t.style.display='none'; } }
 overlay.onclick=e=>{ if(e.target===overlay) closeOverlay(); };
 // `disable` is optional: a predicate over the script row. Disabled entries grey out and go dead —
@@ -4574,7 +4632,7 @@ function pickRole(title, cb, disable, extra, opts){
       }).join('')+`</div>`; }).join('')+`</div>`;
     overlay.classList.add('on');
     overlay.querySelectorAll('.picktoks .token:not(.off)').forEach(el=>el.onclick=()=>{ closeOverlay(); cb(el.dataset.cid); });
-    if(extra){ const b=overlay.querySelector('[data-extra]'); if(b) b.onclick=()=>{ closeOverlay(); extra.onClick(); }; }
+    if(extra) overlay.querySelectorAll('[data-extra]').forEach(b=>b.onclick=()=>{ closeOverlay(); extra.onClick(b.dataset.extra); });
     return;
   }
   overlay.innerHTML=`<div class="panel"><h3>${esc(title)}</h3>${extra?extra.html:''}`+TEAMS.map(t=>{ const rows=refData.script.filter(r=>r.team===t); if(!rows.length)return'';
@@ -4586,7 +4644,7 @@ function pickRole(title, cb, disable, extra, opts){
     }).join('')+`</div>`; }).join('')+`</div>`;
   overlay.classList.add('on');
   overlay.querySelectorAll('.pick:not(.off)').forEach(el=>el.onclick=()=>{ closeOverlay(); cb(el.dataset.cid); });
-  if(extra){ const b=overlay.querySelector('[data-extra]'); if(b) b.onclick=()=>{ closeOverlay(); extra.onClick(); }; }
+  if(extra) overlay.querySelectorAll('[data-extra]').forEach(b=>b.onclick=()=>{ closeOverlay(); extra.onClick(b.dataset.extra); });
 }
 // Characters actually in play = the TRUE tokens on the seats. Deliberately not the believed ones:
 // a Drunk who thinks they're the Chef means the Drunk is in play and the Chef is not, so the Chef
@@ -4598,11 +4656,14 @@ const charsInPlay=()=> new Set(Object.values(seats).map(s=>s.character).filter(B
 function characterMenu(seat){
   const s=seats[seat]||{}, al=String(s.alignment||'').toLowerCase();
   const other = al==='evil' ? 'GOOD' : 'EVIL';
+  // Anyone living can shoot once a game, by day: a bluffed shot is as legal as a real one.
+  const canShoot = s.alive && !shot && !haveShot.has(seat) && lastPhase && !/NIGHT/.test(lastPhase.phase||'');
   pickRole(`${aliasOf(s.name)} — change character`,
     cid=>op({op:'set_character',seat,cid}),
     null,
-    { html:`<div class="algrow"><button class="algbtn" data-extra>Flip alignment to <b>${other}</b><span>keeps the character</span></button></div>`,
-      onClick:()=>op({op:'toggle_alignment',seat}) });
+    { html:`<div class="algrow"><button class="algbtn" data-extra><i>Flip alignment to <b>${other}</b></i><span>keeps the character</span></button>`
+        +(canShoot?`<button class="algbtn" data-extra="shot"><i>Slayer shot&hellip;</i><span>they claim Slayer and shoot someone</span></button>`:'')+`</div>`,
+      onClick:x=> x==='shot' ? shotMenu(seat) : op({op:'toggle_alignment',seat}) });
 }
 // A reminder token's face: the owning character's icon in the middle, the token's own text curved
 // round the bottom. Deliberately the SAME arc a character token's name rides (r=34 through the
@@ -4911,7 +4972,8 @@ function renderDayFlow(){
   dayflowEl.classList.add('on');
   // The client drives discussion, so its controls take precedence over the generic phase bar.
   if(disc.active){
-    const st = disc.pickArmed ? 'Click a seat to give them the floor'
+    const st = shot ? 'Waiting for your ruling on the shot'
+             : disc.pickArmed ? 'Click a seat to give them the floor'
              : disc.nomHold ? 'Paused for the nomination'
              : disc.paused ? (disc.busy?'Pausing — letting them finish…':'Paused') : (disc.round?`Discussion — round ${disc.round} of ${disc.rounds}`:'Discussion');
     dayflowEl.innerHTML=`<span class="df-run">${esc(st)}</span>`
@@ -4960,6 +5022,7 @@ function flushReplay(){
 }
 function afterReplay(){
   flushReplay();
+  renderShot();
   if(aiPhase.running && aiPhase.label==='Public discussion' && !disc.active){ aiPhase.running=false; discInterrupted=true; }
   renderDayFlow();
 }
@@ -5051,6 +5114,79 @@ function nomsEnd(finished){
   try{ fetch('/st/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Nominations are closed.'})}); }catch(e){}
 }
 
+// ---- Slayer shots ------------------------------------------------------------------------------
+// Any living seat may claim Slayer and shoot, the Slayer or not. The server hears it in what they
+// say and holds it here as `shot`; the board advises, the Storyteller rules, and the table is told
+// the same two things whoever was shooting: they die, or nothing happens.
+let shot=null, haveShot=new Set(), demonAsk=false, shotTold=false;
+// A Scarlet Woman marked as the new Demon counts as it, even before her token is changed.
+const isDemonSeat=s=>teamOf((seats[s]||{}).character)==='demon' || reminderTokens.some(t=>t.seat===s && t.token==='Is The Demon');
+const SHOT_POLL_MS=80, sleepMs=ms=>new Promise(r=>setTimeout(r,ms));
+// Resolves once no shot is waiting (nor the question of what the Demon's death means). With
+// `expected`, a reply has just said there is one: give its board update a moment to land first.
+async function shotRuled(expected){
+  for(let t0=Date.now(); expected && !shot && Date.now()-t0<1500;) await sleepMs(SHOT_POLL_MS);
+  while(shot || demonAsk) await sleepMs(SHOT_POLL_MS);
+}
+function setShot(evt){
+  shot=evt.shot||null; haveShot=new Set(evt.have_shot||[]);
+  if(!replaying) renderShot();
+}
+function renderShot(){
+  const on=!!shot && dealt && !revealMode;
+  shotbarEl.classList.toggle('on', on);
+  if(!on){ shotbarEl.innerHTML=''; return; }
+  const me=esc(callName(shot.shooter)), self=shot.shooter===shot.target, them=esc(callName(shot.target));
+  const gone=!(seats[shot.target]&&seats[shot.target].alive);
+  shotbarEl.innerHTML=`<div class="shtitle"><b>${me}</b> shoots <b>${self?'themselves':them}</b></div>`
+    +`<div class="shwhy">${esc(shot.why.charAt(0).toUpperCase()+shot.why.slice(1))}.</div>`
+    +`<div class="shbtns"><button class="nb${shot.kills?' sug':''}" data-shot="dies"${gone?' disabled':''}>${them} dies</button>`
+    +`<button class="nb${shot.kills?'':' sug'}" data-shot="nothing">Nothing happens</button>`
+    +`<button class="nb no" data-shot="no" title="They were only talking about shooting. The table isn't told anything.">Not a shot</button></div>`;
+}
+shotbarEl.addEventListener('click', async e=>{
+  const b=e.target.closest('[data-shot]'); if(!b || b.disabled || !shot) return;
+  const a=b.dataset.shot, target=shot.target, was=isDemonSeat(target);
+  shotbarEl.querySelectorAll('button').forEach(x=>x.disabled=true);
+  demonAsk = a==='dies' && was;   // held from here, so no seat speaks or votes before the question is answered
+  await op({op:'rule_shot', dies: a==='no' ? null : a==='dies'});
+  if(demonAsk) setTimeout(()=>{ if(shot){ demonAsk=false; renderShot(); } else demonDown(target); }, FLIP_MS+SETTLE_PAD_MS);
+  else setTimeout(()=>{ if(shot) renderShot(); }, 600);   // the ruling didn't take (the status line says why): offer it again
+});
+// The Demon was shot. Good wins, unless an able Scarlet Woman was there with five or more alive.
+function demonDown(target){
+  if(isEnded()){ demonAsk=false; return; }
+  const ids=Object.keys(seats).map(Number), living=ids.filter(s=>seats[s].alive);
+  if(living.some(isDemonSeat)){ demonAsk=false; return; }
+  const before=living.length+1, sw=living.find(s=>seats[s].character==='scarletwoman');
+  const sick=sw!=null && reminderTokens.some(t=>t.seat===sw && t.kind==='reminder' && t.character==='poisoner');
+  const takes=sw!=null && before>=5 && !sick, nm=sw!=null?esc(callName(sw)):'';
+  const why = takes ? `${before} players were alive, so ${nm}, the Scarlet Woman, becomes the Demon and the game goes on.`
+    : sw==null ? 'No Scarlet Woman is alive to take over, so good wins.'
+    : sick ? `${nm} is the Scarlet Woman but is poisoned, so good wins.`
+    : `${nm} is the Scarlet Woman, but only ${before} players were alive, so good wins.`;
+  const opts=[...(takes?[['sw',`${nm} becomes the Demon`]]:[]), ['good','Good wins: end the game'], ['on','Keep playing']];
+  overlay.innerHTML=`<div class="panel deathpanel demonpanel"><h3>${esc(callName(target))} was the Demon</h3><p class="muted">${why}</p>`
+    +`<div class="deathopts">`+opts.map(([k,l],i)=>`<button class="btn${i?' ghost':''}" data-dd="${k}">${l}</button>`).join('')+`</div></div>`;
+  overlay.classList.add('on');
+  overlay.querySelectorAll('[data-dd]').forEach(b=>b.onclick=async()=>{
+    const k=b.dataset.dd;
+    if(k==='good'){ await endGameHold('GOOD'); return; }   // (its closeOverlay lets go of the floor)
+    closeOverlay();
+    if(k==='sw'){ op({op:'add_reminder', seat:sw, token:'Is The Demon', character:'scarletwoman', kind:'reminder'});
+      statusEl.textContent=`${callName(sw)} is marked as the Demon. Tell them tonight, then change their character to the Imp.`; }
+  });
+}
+// For a shot the page didn't hear: right-click the shooter's token, then pick who they shoot.
+function shotMenu(seat){
+  const ids=Object.keys(seats).map(Number).sort((a,b)=>a-b).filter(s=>seats[s].alive);
+  overlay.innerHTML=`<div class="panel deathpanel"><h3>Who does ${esc(callName(seat))} shoot?</h3>`
+    +`<p class="muted">You rule on it next. The table is told they claimed Slayer and shot.</p>`
+    +`<div class="deathopts">`+ids.map(s=>`<button class="btn ghost" data-at="${s}">${esc(callName(s))}${s===seat?' (themselves)':''}</button>`).join('')+`</div></div>`;
+  overlay.classList.add('on');
+  overlay.querySelectorAll('[data-at]').forEach(b=>b.onclick=()=>{ closeOverlay(); op({op:'open_shot', shooter:seat, target:+b.dataset.at}); });
+}
+
 // ---- Public discussion: one turn per request, paced by the speaker's VOICE -------------
 // The server no longer loops. This pulls a single turn, waits for that seat to finish
 // speaking out loud, then pulls the next. Pause gates the NEXT request only — the seat
@@ -5069,15 +5205,20 @@ async function discPump(){
   if(!disc.active || disc.paused || disc.busy) return;
   disc.busy=true;
   const ov=disc.override; disc.override=null;   // consumed exactly once, even if the call fails
-  const n0=ttsEnqueued;
   try{
+    await shotRuled();   // nobody speaks over a shot that's waiting for a ruling
+    if(!disc.active || disc.paused){ disc.override=ov; disc.busy=false; renderDayFlow(); return; }
+    const n0=ttsEnqueued;
     const r=await fetch('/st/ai/discussion/next',{method:'POST',headers:{'Content-Type':'application/json'},
                         body:JSON.stringify(ov!=null?{seat:ov}:{})});
     const d=await r.json();
+    if(r.status===409 && /Slayer shot/.test(d.error||'')){   // called while this request was on its way
+      await shotRuled(true); disc.override=ov; disc.busy=false; discPump(); return; }
     if(!r.ok){ statusEl.textContent='discussion: '+(d.error||r.status); disc.busy=false; discEnd(); return; }
     if(d.done){ disc.busy=false; discEnd(); return; }
     disc.turn=d.turn||disc.turn+1; disc.round=d.round; disc.rounds=d.rounds; renderDayFlow();
     if(!d.passed) await speechStarted(n0);   // the next seat writes while this one is heard
+    if(d.shot) await shotRuled(true);        // unless it took a Slayer shot: that gets its ruling first
   }catch(e){ statusEl.textContent='discussion: '+e; disc.busy=false; discEnd(); return; }
   disc.busy=false;
   if(disc.active && !disc.paused) discPump(); else renderDayFlow();
@@ -5428,7 +5569,7 @@ function startGame(){ startedThisSession=true; pendingResume=null; resetGame(); 
 // End the game (hold G): reveal the whole Grimoire at once — no click-to-reveal ceremony, which
 // only matters for a human audience — and switch seats into post-game mode, where clicking each
 // AI gets its reflection now that the full truth is on the table.
-async function endGameHold(){
+async function endGameHold(victor){   // `victor`: already known (the Demon was shot), so it isn't asked
   if(!dealt || isEnded()) return;
   postgame=true;
   try{ await fetch('/st/ai/stop',{method:'POST'}); }catch(e){}          // halt any running AI phase
@@ -5442,10 +5583,21 @@ async function endGameHold(){
   // night, and the flip should play against the dark board.
   pendingAnim={};
   Object.keys(seats).map(Number).sort((a,b)=>a-b).forEach((s,i)=>{ pendingAnim[s]={type:'face', delay:i*FACE_STAGGER_MS}; });
-  add('phase', '&#127917; Game over — tokens face down. Call the winning side, then click each seat to turn it over and hear them.');
+  add('phase', `&#127917; Game over — tokens face down. ${victor?'Click':'Call the winning side, then click'} each seat to turn it over and hear them.`);
   renderHub(); layoutCircle(); renderHdrCtl(); renderDayFlow();
   clearTimeout(settleT); settleT=setTimeout(()=>layoutCircle(), faceFlipMs());
-  askVictor();   // record the winner now; it stays secret until the last token turns
+  // Record the winner now; it stays secret until the last token turns.
+  if(victor) setVictor(victor); else askVictor();
+}
+function setVictor(v){
+  revealVictor=v; closeOverlay(); renderHub(); renderHdrCtl();
+  // Record it in the game too. It used to live only on this page, so the server never knew a
+  // game had ended (and couldn't keep it in games/ as finished).
+  op({op:'declare_winner', team:revealVictor.toLowerCase(), reason:'storyteller'});
+  // The fireworks ARE the announcement — no giant text. They start the instant the winner
+  // is named and keep going through the whole reveal.
+  fireworksStart(revealVictor==='GOOD'?'good':'evil');
+  statusEl.textContent=revealVictor+(Object.keys(seats).every(x=>revealed.has(+x)) ? ' wins.' : ' wins — turn the seats over.');
 }
 // Which side won? Asked once, at 'G'. The answer is held back — the board announces it only
 // after every seat has been turned over, so the reveal builds instead of opening with the result.
@@ -5470,16 +5622,7 @@ function askVictor(){
   overlay.innerHTML=`<div class="panel vicpanel"><h3>Which side won?</h3>`
     +`<div class="viccards">${card('good','Good')}${card('evil','Evil')}</div></div>`;
   overlay.classList.add('on');
-  overlay.querySelectorAll('[data-vic]').forEach(b=>b.onclick=()=>{
-    revealVictor=b.dataset.vic; closeOverlay(); renderHub(); renderHdrCtl();
-    // Record it in the game too. It used to live only on this page, so the server never knew a
-    // game had ended (and couldn't keep it in games/ as finished).
-    op({op:'declare_winner', team:revealVictor.toLowerCase(), reason:'storyteller'});
-    // The fireworks ARE the announcement — no giant text. They start the instant the winner
-    // is named and keep going through the whole reveal.
-    fireworksStart(revealVictor==='GOOD'?'good':'evil');
-    statusEl.textContent=revealVictor+(Object.keys(seats).every(x=>revealed.has(+x)) ? ' wins.' : ' wins — turn the seats over.');
-  });
+  overlay.querySelectorAll('[data-vic]').forEach(b=>b.onclick=()=>setVictor(b.dataset.vic));
 }
 // A seat's post-game reflection, with the full truth revealed.  Cached so re-clicking just re-shows it.
 const postgamePending=new Set();
@@ -5499,7 +5642,7 @@ function showPostgame(seat, text){
   const s=seats[seat]||{}, role=s.character?nameOf(s.character):'?';
   add('postgame', `<span class="pg-who" style="color:${labelColorOf(s.name)}">${esc(aliasOf(s.name))}</span> <span class="pg-role">was the ${esc(role)}</span>: ${esc(text)}`);
 }
-function resetGame(){
+function resetGame(){ shot=null; haveShot=new Set(); demonAsk=false; shotTold=false; renderShot();
   revealMode=false; revealVictor=null; gameWinner=null; postgame=false; document.body.classList.remove('reveal');
   fireworksStop(); const _fc=$('#firecanvas'); if(_fc) _fc.classList.remove('on');
   nomination=null; nomPending=null; blockSeat=null; blockVotes=0; revealed.clear();
@@ -5808,6 +5951,7 @@ function startPhaseHold(){
 // running turn has to finish first, the day's open flows close with it, and the block is asked about.
 async function advancePhase(){
   const night=/NIGHT/.test((lastPhase&&lastPhase.phase)||'');
+  if(shot){ statusEl.textContent='Rule on the Slayer shot first.'; return; }
   if(nomination){ statusEl.textContent=`Finish the nomination of ${callName(nomination.nominee)} first: Mark, Close or Cancel it.`; return; }
   if(noms.busy || disc.busy){ statusEl.textContent='A seat is still taking its turn. Pause, or wait for it, then hold N again.'; return; }
   if(!night && blockSeat!=null && seats[blockSeat] && seats[blockSeat].alive){ endDayPrompt(); return; }
@@ -5862,7 +6006,7 @@ circleEl.addEventListener('mouseleave', cancelNomHold);
 // ---- Liquid Glass: mode, pointer-lit rim, and the lens ---------------------------------------
 // Mode: the ST's choice (⚙), else Off when the system asks for reduced transparency, else Full in
 // Chromium (the only engine that runs SVG filters as a backdrop-filter) and Light elsewhere.
-const LG_SEL='.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar';
+const LG_SEL='.hbtn,#costBtn,#ttsBtn,#settingsBtn,#dayflow,#nombar,#shotbar';
 const lgChromium=!!(navigator.userAgentData && navigator.userAgentData.brands && navigator.userAgentData.brands.some(b=>/Chromium/.test(b.brand)));
 function lgMode(){
   let m=null; try{ m=localStorage.getItem('botc.glass'); }catch(e){}
@@ -6085,7 +6229,7 @@ function handle(evt){
       const tc=(grimoire&&grimoire.true_characters)||{}, bel=(grimoire&&grimoire.believed_characters)||{};
       const wasDealt=dealt;
       seats={}; (evt.seats||[]).forEach(s=>seats[s.seat]={name:s.name,character:tc[s.seat],believed:bel[s.seat]||tc[s.seat],alive:true,is_ghost:false,ghost_vote:true,alignment:(['minion','demon'].includes(teamOf(tc[s.seat]))?'evil':'good')});
-      seatLogText='';
+      seatLogText=''; shot=null; haveShot=new Set(); demonAsk=false; shotTold=false; renderShot();
       reminderTokens=(grimoire&&grimoire.reminder_tokens)||[]; bluffs=(grimoire&&grimoire.demon_bluffs)||[]; redHerring=grimoire&&grimoire.red_herring_seat;
       revealed.clear(); revealVictor=null; revealMode=false; document.body.classList.remove('reveal'); clearTimeout(clearT); squareEl.classList.remove('clearing'); nomination=null; nomPending=null; blockSeat=null; blockVotes=0; dealt=true; squareEl.classList.add('dealt');
       gameWinner=null; talkThreads={}; talkOrder=[]; talkTurnLines=new Set(); clearThinking(); renderHdrCtl();   // a fresh deal is a fresh game
@@ -6107,12 +6251,13 @@ function handle(evt){
       break; }
     case 'st_state': { const g=evt.grimoire, tc=g.true_characters||{}, bel=g.believed_characters||{};
       executedToday=evt.executed_today||[];
+      const told=shotTold; shotTold=false;   // the Storyteller's line has just announced this death
       if(dealFlag){
         // The st_state that immediately follows a deal — refresh data but DON'T re-render
         // (that would clobber the deal spin still playing from the setup render).
         (evt.players||[]).forEach(p=>{ seats[p.seat]=Object.assign(seats[p.seat]||{},{name:p.name,character:tc[p.seat],believed:bel[p.seat]||tc[p.seat],alive:p.alive,is_ghost:p.is_ghost,ghost_vote:p.ghost_vote,alignment:p.alignment}); });
         reminderTokens=g.reminder_tokens||[]; bluffs=g.demon_bluffs||[]; redHerring=g.red_herring_seat; tokensAvail=evt.tokens||[]; dealt=true;
-        dealFlag=false; const prevPh=lastPhase; renderHub({phase:evt.phase,day:evt.day,night:evt.night}); followPhase(prevPh, lastPhase); renderRef(); renderDayFlow(); break;
+        dealFlag=false; const prevPh=lastPhase; renderHub({phase:evt.phase,day:evt.day,night:evt.night}); followPhase(prevPh, lastPhase); renderRef(); setShot(evt); renderDayFlow(); break;
       }
       // Detect what changed for per-token animations, comparing before overwriting.
       (evt.players||[]).forEach(p=>{ const prev=seats[p.seat]||{}, nc=tc[p.seat], na=p.alignment;
@@ -6121,7 +6266,7 @@ function handle(evt){
           // the "Dawn: … died in the night." line announces it once it's real.
           // Only an execution is called one: a day death off the block (a Slayer shot) says "died".
           // The server names the cause; an older save without it keeps the old wording.
-          if(!p.dies_at_dawn) add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> `
+          if(!p.dies_at_dawn && !(told && p.death_by==='slayer')) add('action', `&#128128; <b>${esc(aliasOf(p.name))}</b> `
             +(p.death_by==='virgin' ? 'was executed for nominating the Virgin.'
               : p.death_by==='slayer' ? 'was shot by the Slayer and died.'
               : p.death==='day' ? 'died.' : p.death==='night' ? 'died in the night.' : 'was executed.'));
@@ -6167,7 +6312,7 @@ function handle(evt){
       if(flipped){ clearTimeout(settleT); settleT=setTimeout(()=>layoutCircle(), FLIP_MS+SETTLE_PAD_MS); }
       // A winner declared server-side (End Game, or an engine auto-win) puts the board into its ended state.
       if(evt.winner && !isEnded()){ gameWinner=evt.winner; postgame=true; revealMode=true; document.body.classList.add('reveal'); revealed.clear(); Object.keys(seats).map(Number).forEach(s=>revealed.add(s)); nomination=null; nomPending=null; renderHub(); renderHdrCtl(); }
-      renderDayFlow(); renderHdrCtl();   // day/night just changed — re-gate day-flow bar + lifecycle
+      setShot(evt); renderDayFlow(); renderHdrCtl();   // day/night just changed — re-gate day-flow bar + lifecycle
       break; }
     case 'cost': costLive(evt); break;
     case 'thinking': { if(evt.active) thinkingSeats.set(evt.seat, evt.what||'speak'); else thinkingSeats.delete(evt.seat); renderThinkbar(); paintSeatStates(); break; }
@@ -6175,7 +6320,8 @@ function handle(evt){
     case 'stream_delta': streamDelta(evt); break;
     case 'stream_end': streamEnd(evt); break;
     case 'aborted': resetToSetup(); statusEl.textContent='game aborted'; break;   // server wiped the game
-    case 'public': { renderSpeech(evt.entry);   // an AI seat spoke or nominated
+    case 'public': { if((evt.entry||{}).kind==='st' && / claims Slayer and shoots .* dies\.$/.test(evt.entry.text||'')) shotTold=true;
+      renderSpeech(evt.entry);   // an AI seat spoke or nominated
       // The nomination pass lives in this page, so a reload ends it. Remember from the log
       // whether today's was still open, so it can be continued.
       const en=evt.entry||{};

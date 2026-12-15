@@ -339,6 +339,10 @@ class BotcGameState:
     votes_today: Dict[int, Any] = field(default_factory=dict)
     on_the_block: Optional[int] = None
     on_the_block_tally: int = 0
+    # Storyteller games: the Slayer shot waiting for a ruling ({"shooter", "target"}), and every
+    # shot ruled on, real or bluffed ({"day", "shooter", "target", "died"}).
+    pending_shot: Optional[Dict[str, Any]] = None
+    slayer_shots: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class BotcSetupError(ValueError):
@@ -841,6 +845,83 @@ class BotcGame:
         if p.alive:
             p.ghost_vote_available = True
 
+    # ---- Slayer shots in Storyteller games -----------------------------------
+    # Anyone living may claim Slayer and shoot: a bluffed shot is part of the game. So a shot is
+    # opened for whoever says it, and everything the table hears afterwards is worded the same
+    # whether it was real, poisoned, badly aimed or a bluff. Only the Storyteller sees why.
+    def has_shot(self, seat: int) -> bool:
+        """This seat has already taken (or faked) its one Slayer shot."""
+        return (any(x["shooter"] == seat for x in self.state.slayer_shots)
+                or any(t.seat == seat and t.character == "slayer" and t.token == "No Ability"
+                       for t in self.state.grimoire.reminder_tokens))
+
+    def slayer_reading(self, shooter: int, target: int) -> Dict[str, Any]:
+        """What the grimoire says this shot does, and why, for the Storyteller's eyes only.
+        Advice, not a ruling: a Recluse may register as the Demon, for one."""
+        p, t = self.player(shooter), self.player(target)
+        me, them = self.call_name(shooter), self.call_name(target)
+        poisoned = p.poisoned or any(k.seat == shooter and k.kind == "reminder" and k.character == "poisoner"
+                                     for k in self.state.grimoire.reminder_tokens)
+        if p.character == "drunk" and p.believed_character == "slayer":
+            why = f"{me} is the Drunk"
+        elif p.character != "slayer":
+            why = f"a bluff: {me} is the {CHARACTERS[p.character].name}"
+        elif self.has_shot(shooter):
+            why = f"{me} has already used the ability"
+        elif poisoned:
+            why = f"{me} is poisoned"
+        elif not t.alive:
+            why = f"{them} is already dead"
+        elif t.team == TEAM_DEMON:
+            return {"kills": True, "why": f"a real shot, and {them} is the {CHARACTERS[t.character].name}"}
+        elif any(k.seat == target and k.token == "Is The Demon" for k in self.state.grimoire.reminder_tokens):
+            return {"kills": True, "why": f"a real shot, and {them} is marked as the Demon"}   # Scarlet Woman, not swapped yet
+        elif t.character == "recluse":
+            why = f"a real shot, but {them} is the Recluse (who may register as the Demon)"
+        else:
+            why = f"a real shot, but {them} is the {CHARACTERS[t.character].name}"
+        return {"kills": False, "why": why}
+
+    def st_open_shot(self, shooter: int, target: int) -> None:
+        """Put a shot in front of the Storyteller. Nothing has happened yet."""
+        if not (0 <= shooter < self.seat_count and 0 <= target < self.seat_count):
+            raise ValueError("no such seat")
+        if "NIGHT" in self.state.current_phase:
+            raise ValueError("a Slayer shot happens during the day")
+        if self.state.game_over:
+            raise ValueError("the game is over")
+        if not self.player(shooter).alive:
+            raise ValueError(f"{self.call_name(shooter)} is dead and can't shoot")
+        if self.state.pending_shot:
+            raise ValueError("rule on the shot already waiting first")
+        self.state.pending_shot = {"shooter": shooter, "target": target}
+
+    def st_rule_shot(self, dies: Optional[bool]) -> Optional[Dict[str, Any]]:
+        """Settle the waiting shot: the target dies, nothing happens, or (None) it was never a shot.
+        Returns the public entry announcing it, or None when there was nothing to announce."""
+        shot = self.state.pending_shot
+        if not shot:
+            raise ValueError("no Slayer shot is waiting")
+        if dies and not self.player(shot["target"]).alive:
+            raise ValueError(f"{self.call_name(shot['target'])} is already dead")
+        self.state.pending_shot = None
+        if dies is None:
+            return None
+        shooter, target = shot["shooter"], shot["target"]
+        p = self.player(shooter)
+        if p.believed_character == "slayer" and not self.has_shot(shooter):
+            self.st_add_reminder(shooter, "No Ability", "slayer")   # spent, hit or miss (the Drunk's too)
+        self.state.slayer_shots.append({"day": self.state.day_number, "shooter": shooter,
+                                        "target": target, "died": bool(dies)})
+        them = self.call_name(target)
+        entry = self.append_public(-1, f"{self.call_name(shooter)} claims Slayer and shoots "
+                                       f"{'themselves' if target == shooter else them}. "
+                                       f"{f'{them} dies.' if dies else 'Nothing happens.'}", "st")
+        if dies:
+            self.st_set_alive(target, False)
+            self.st_log_death(target, "day", by="slayer")
+        return entry
+
     def st_set_ghost_vote(self, seat: int, available: bool) -> None:
         self.player(seat).ghost_vote_available = bool(available)
 
@@ -1180,6 +1261,7 @@ class BotcGame:
             "nominators_used": sorted(st.nominators_used), "nominees_used": sorted(st.nominees_used),
             "votes_today": {str(k): v for k, v in st.votes_today.items()},
             "on_the_block": st.on_the_block, "on_the_block_tally": st.on_the_block_tally,
+            "pending_shot": st.pending_shot, "slayer_shots": list(st.slayer_shots),
         }
 
     @classmethod
@@ -1214,6 +1296,7 @@ class BotcGame:
             nominees_used=set(snap.get("nominees_used", [])),
             votes_today={int(k): v for k, v in snap.get("votes_today", {}).items()},
             on_the_block=snap.get("on_the_block"), on_the_block_tally=snap.get("on_the_block_tally", 0),
+            pending_shot=snap.get("pending_shot"), slayer_shots=list(snap.get("slayer_shots") or []),
         )
         return game
 
@@ -1783,6 +1866,70 @@ class TownSquare:
 
 
 # ---- slayer (public day ability) -----------------------------------------
+# Hearing a shot in what a seat says out loud. It only ever opens a question for the Storyteller
+# (who can answer "not a shot"), so a doubtful line is let through rather than missed; what is
+# filtered out is ordinary talk ABOUT shooting: ifs, plans, someone else's shot, an old shot.
+_SHOT_VERB = re.compile(
+    r"\b(?:shoot|shooting|slay|slaying"
+    r"|(?:use|using|take|taking|fire|firing|spend|spending|aim|aiming|point|pointing)\b[^,;:]{0,40}?"
+    r"\b(?:shot|ability|power|bullet|gun)\b\s*(?:on|at|against|:)"
+    r"|my (?:slayer )?(?:target|shot) (?:is|goes to))(?!\w)", re.I)
+_SHOT_LABEL = re.compile(r"^\W*(?:my |i claim )?slayer(?:'s)? shot\s*(?:on|at|:)", re.I)   # "Slayer shot: Opus"
+_SHOT_ME = re.compile(r"\b(?:I|I'm|I'll|my|claiming)\b", re.I)
+_SHOT_HEDGE = re.compile(
+    r"\b(?:if|would|could|should|might|may|can|cannot|not|never|when|whether|until|before|unless|instead|ready to"
+    r"|rather|tempted|thinking|considering|planning|plan|save|saving|hold|holding|keep|keeping|said|says|told"
+    r"|shall i|do i|you|he|she|they|we|who|someone|somebody|anyone|let|the slayer (?:will|to|must|needs))\b"
+    r"|n't\b|'d\b", re.I)
+_SHOT_AFTER = re.compile(
+    r"^['’]s\b|^\W*(?:tomorrow|tonight|later|next|if|unless|when|once|a|an|did|failed|missed|was|proves|means|didn't)\b", re.I)
+
+
+def heard_slayer_shot(game: BotcGame, speaker: int, text: str) -> Optional[int]:
+    """The seat ``speaker`` just shot out loud ("I claim Slayer and shoot Opus"), or None."""
+    if not game.player(speaker).alive or game.has_shot(speaker):
+        return None
+    said = re.sub(r"[*_`]", "", str(text or "")).replace("’", "'").replace("…", " ").replace("...", " ")
+    names = [(f"{n}", p.player_id) for p in game.state.players for n in {game.call_name(p.player_id), p.name}]
+    names.sort(key=lambda x: -len(x[0]))
+    # Names are matched as written: "Pro", "Flash" and "Red" are ordinary words in lower case.
+    who = re.compile("|".join([rf"(?<!\w){re.escape(n)}(?!\w)" for n, _ in names] + [r"\b[Ss]eat \d+\b", r"\bmyself\b"]))
+    seat_of = dict(names)
+
+    def seat(m: "re.Match") -> Optional[int]:
+        w = m.group(0)
+        if w == "myself":
+            return speaker
+        if w in seat_of:
+            return seat_of[w]
+        n = int(w.split()[1]) - 1
+        return n if 0 <= n < game.seat_count else None
+
+    seen = 0   # where this sentence starts, so "Opus, I'm the Slayer. I shoot you." finds its Opus
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", said):
+        start = said.find(sentence, seen); seen = start + len(sentence)
+        label = _SHOT_LABEL.search(sentence)
+        for m in ([label] if label else _SHOT_VERB.finditer(sentence)):
+            before, after = sentence[:m.start()], sentence[m.end():]
+            if not label:
+                me = list(_SHOT_ME.finditer(before)) or ([m] if m.group(0).lower().startswith("my ") else [])
+                clause = re.split(r"[,;:]|\s[—–-]+\s|—", before)[-1]
+                if not me or _SHOT_HEDGE.search(clause):
+                    continue
+                if me[-1] is not m and who.search(before[me[-1].end():]):
+                    continue   # "I want Kimi to shoot Opus"
+            hit = who.search(after[:60])
+            if hit:
+                target = seat(hit)
+                if target is not None and not _SHOT_AFTER.search(after[hit.end():]):
+                    return target
+            elif re.match(r"\s*(?:at )?you\b", after, re.I):
+                named = [x for x in (seat(h) for h in who.finditer(said[:start + m.start()])) if x not in (None, speaker)]
+                if named:
+                    return named[-1]
+    return None
+
+
 async def run_slayer_window(game: BotcGame, agent: DayAgent, *, on_public=None, on_system=None) -> None:
     for pid in list(game.living_ids()):
         if game.state.game_over:

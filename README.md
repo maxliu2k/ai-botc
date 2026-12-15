@@ -134,7 +134,8 @@ You play the Storyteller, so nothing happens until you do it. A typical game:
 | Click the top half of a token | Kill (it asks how: executed, the Slayer, the Virgin, the Demon…) / revive |
 | Click the bottom half of a token | Add a reminder token |
 | Right-click a player's square | Start a nomination by them (then pick who) |
-| Right-click a token | Change their character |
+| Right-click a token | Change their character, flip their alignment, or call a Slayer shot by them |
+| A seat says "I claim Slayer and shoot…" | The floor waits while you rule: they die, nothing happens, or it wasn't a shot. Any living seat can bluff one |
 | ⚙ in the header | Settings: keybinds, voice, 3D frame rate, Glass (Full / Light: the modern glass look and the futuristic city; Off: the gothic look and city) |
 
 The game saves itself after every change. If you reload the page, it picks the

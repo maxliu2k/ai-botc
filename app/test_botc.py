@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 from app.botc import (
     ALIGNMENT_EVIL,
@@ -1513,6 +1514,125 @@ def test_the_save_packs_board_snapshots_and_restores_them_exactly() -> None:
     assert b._unpack_events(packed) == events
     assert b._unpack_events(events) == events                       # an old, unpacked save
     assert len(str(packed)) < len(str(events))
+
+
+def _shot_game(chars=("slayer", "washerwoman", "recluse", "chef", "empath", "poisoner", "scarletwoman", "imp")):
+    """A daytime Storyteller game with a known seating: seat i holds chars[i], on real model names."""
+    from app import botc_server
+    from app.botc import PHASE_DAY_DISCUSSION
+    names = ["GPT-6.2 Sol", "GPT-6.1 Terra", "Claude Sonnet 5.5", "Claude Opus 5.5",
+             "Gemini 3.8 Flash", "Gemini 3.1 Pro (Preview)", "Kimi K3.1 Pro", "Grok 4.7"]
+    game = BotcGame(names)
+    botc_server._normalize_aliases(game)
+    for seat, cid in enumerate(chars):
+        game.st_set_character(seat, cid)
+    game.state.grimoire.reminder_tokens = []   # the random deal's own (a Drunk, a red herring)
+    game.st_set_phase(PHASE_DAY_DISCUSSION, day=1)
+    return game
+
+
+def test_a_slayer_shot_is_heard_from_anyone_and_talk_about_shooting_is_not() -> None:
+    """Any living seat may claim Slayer and shoot, the Slayer or not; ifs, plans and someone else's
+    shot aren't shots. One shot each, and the dead can't."""
+    from app.botc import heard_slayer_shot
+    game = _shot_game()
+    minion, opus = 5, 3
+    shots = ["I claim Slayer and shoot Opus.", "**I'm the Slayer.** Enough talk. I'm shooting Opus!",
+             "Opus, I claim Slayer and I shoot you.", "I claim Slayer and shoot seat 4.", "Slayer shot: Opus.",
+             "I'm not bluffing: I\u2019ll use my Slayer ability on Claude Opus 5.5.", "I claim Slayer and shoot... Opus."]
+    for line in shots:
+        assert heard_slayer_shot(game, minion, line) == opus, line
+        assert heard_slayer_shot(game, 0, line) == opus, line
+    for line in ["If I were the Slayer, I'd shoot Opus.", "The Slayer should shoot Opus.", "I want Kimi to shoot Opus.",
+                 "Kimi's Slayer shot on Opus did nothing.", "I'm the Slayer and I'm saving my shot for Opus.",
+                 "I'll shoot Opus tomorrow.", "I won't shoot Opus yet.", "Kimi claims Slayer and shoots Opus.",
+                 "I think Opus is the Demon."]:
+        assert heard_slayer_shot(game, minion, line) is None, line
+    game.st_open_shot(minion, opus)
+    game.st_rule_shot(False)
+    assert heard_slayer_shot(game, minion, shots[0]) is None      # their one shot is gone
+    game.st_set_alive(0, False)
+    assert heard_slayer_shot(game, 0, shots[0]) is None           # the dead have no shot
+
+
+def test_the_grimoire_reads_a_slayer_shot_for_the_storyteller() -> None:
+    game = _shot_game()
+    kills = lambda shooter, target: game.slayer_reading(shooter, target)["kills"]
+    assert kills(0, 7) is True                                     # the Slayer, at the Imp
+    assert kills(0, 3) is False and kills(5, 7) is False           # a miss; a bluffer, even at the Imp
+    assert "a bluff" in game.slayer_reading(5, 7)["why"] and "Recluse" in game.slayer_reading(0, 2)["why"]
+    game.st_add_reminder(6, "Is The Demon", "scarletwoman")
+    assert kills(0, 6) is True                                     # she took over; her token isn't changed yet
+    game.st_remove_reminder(0)
+    game.st_add_reminder(0, "Poisoned", "poisoner")
+    assert kills(0, 7) is False and "poisoned" in game.slayer_reading(0, 7)["why"]
+    game.st_remove_reminder(0)
+    game.st_set_character(0, "drunk", believed="slayer")
+    assert kills(0, 7) is False and "Drunk" in game.slayer_reading(0, 7)["why"]
+
+
+def test_slayer_shots_real_and_bluffed_end_to_end() -> None:
+    """Spoken in the discussion, held for the Storyteller, and announced in the same words whoever
+    fired. The floor and the phase wait for the ruling; a waiting shot survives a restart."""
+    from app import botc_agents, botc_server
+
+    class _Req:
+        def __init__(self, body): self._body = body
+        async def json(self): return self._body
+
+    keys = ("game", "events", "dawn_pending", "dawn_by", "ai_busy", "disc")
+    saved = {k: botc_server.STATE.get(k) for k in keys}
+    persist, archive, stream = botc_server._persist, botc_server._archive, botc_server._stream_text
+    botc_server._persist = botc_server._archive = lambda *a, **k: None   # never write a real save
+    says = {}
+
+    async def fake_stream(seat, *a, **k):   # no model call
+        return says.pop(seat, "Nothing from me.")
+    botc_server._stream_text = fake_stream
+    body = lambda resp: json.loads(resp.body)
+    try:
+        game = _shot_game()
+        botc_server.STATE.update(game=game, events=[], dawn_pending=set(), dawn_by={}, ai_busy=False, disc=None)
+        op = lambda **b: asyncio.run(botc_server.st_op(_Req(b)))
+        turn = lambda seat: asyncio.run(botc_server.st_ai_discussion_next(_Req({"seat": seat})))
+        asyncio.run(botc_server.st_ai_discussion_start())
+        status = lambda seat: botc_agents._seat_status(game, seat).get("your_slayer_shot")
+        assert "Not used" in status(0) and status(5) is None       # only who believes they're the Slayer is reminded
+
+        # A Minion bluffs the shot, at the real Demon: the board knows better, the table doesn't.
+        says[5] = "I claim Slayer and shoot Grok."
+        assert body(turn(5))["shot"] is True
+        shot = botc_server.STATE["events"][-1]["shot"]
+        assert (shot["shooter"], shot["target"], shot["kills"]) == (5, 7, False)
+        assert turn(1).status_code == 409 and op(op="toggle_phase").status_code == 409   # both wait for the ruling
+        assert BotcGame.from_snapshot(json.loads(json.dumps(game.to_snapshot()))).state.pending_shot == {"shooter": 5, "target": 7}
+        op(op="rule_shot", dies=False)
+        assert game.state.public_log[-1]["text"] == "Pro claims Slayer and shoots Grok. Nothing happens."
+        assert game.player(7).alive and not game.state.grimoire.reminder_tokens       # a bluffer gets no token
+        assert botc_server.STATE["events"][-1]["have_shot"] == [5]
+
+        # "Not a shot": nothing is announced and the seat keeps its shot.
+        op(op="open_shot", shooter=1, target=3)
+        said = len(game.state.public_log)
+        op(op="rule_shot", dies=None)
+        assert len(game.state.public_log) == said and not game.has_shot(1)
+
+        # The real Slayer, in a nomination speech, at the Demon.
+        says[0] = "I claim Slayer and shoot Grok!"
+        r = body(asyncio.run(botc_server.st_ai_speak(_Req({"seat": 0, "context": "Make your accusation."}))))
+        assert r["shot"] is True and botc_server.STATE["events"][-1]["shot"]["kills"] is True
+        op(op="rule_shot", dies=True)
+        assert game.state.public_log[-1]["text"] == "Sol claims Slayer and shoots Grok. Grok dies."
+        assert not game.player(7).alive
+        assert (game.state.deaths_history[-1]["cause"], game.state.deaths_history[-1]["by"]) == ("day", "slayer")
+        assert [(t.seat, t.token, t.character) for t in game.state.grimoire.reminder_tokens] == [(0, "No Ability", "slayer")]
+        assert "Used" in status(0)
+        assert op(op="open_shot", shooter=7, target=0).status_code == 400            # the dead can't shoot
+        assert op(op="toggle_phase").status_code == 200                              # ruled on: the day can end
+        assert op(op="open_shot", shooter=1, target=0).status_code == 400            # and not at night
+    finally:
+        botc_server._persist, botc_server._archive, botc_server._stream_text = persist, archive, stream
+        botc_server.STATE.update(saved)
 
 
 if __name__ == "__main__":
