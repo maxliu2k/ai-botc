@@ -496,6 +496,11 @@ def _seat_status(game: "botc.BotcGame", player_id: int) -> Dict[str, Any]:
             "Used. You can't shoot again." if game.has_shot(player_id) else
             "Not used yet. You take it by saying it out loud in the town square by day: 'I claim Slayer "
             "and shoot <name>.' Whether, when and at whom is your decision.")
+    master = game.butler_master()
+    if player_id == game.bound_butler() and master is not None:
+        ctx["your_master_today"] = (
+            f"{game.call_name(master)}. You may only vote on a nomination if they vote on it too, so you're asked "
+            f"after their hand goes up, and not asked if it stays down.")
     if not me.alive:
         ctx["you_are_dead"] = ("You are dead, a ghost. You still talk, share what you learned and take "
                                "part in whispers; you can't nominate; your one ghost vote is "
@@ -662,6 +667,10 @@ class LLMDayAgent(botc.DayAgent):
                      + (f"Up so far ({len(up)}): {', '.join(up)}. " if up else "No hands are up yet. ")
                      + (f"Kept their hands down: {', '.join(down)}. " if down else "")
                      + (f"Still to vote after you: {', '.join(later)}. " if later else "You are the last to vote. "))
+            master = request.get("master")
+            if isinstance(master, int):
+                count += (f"You're the Butler, and your Master, {game.call_name(master)}, has their hand up, so you "
+                          f"may vote too. You don't have to. ")
             user = (
                 f"A vote is underway to execute seat "
                 f"{_seat_out(nominee) if isinstance(nominee, int) else '?'} ({nominee_name}). {count}{stakes}"

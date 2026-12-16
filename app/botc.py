@@ -1089,6 +1089,28 @@ class BotcGame:
                 return t.seat
         return None
 
+    def clear_master(self) -> None:
+        """Dusk: last night's choice of Master is over, and the Butler picks again tonight."""
+        g = self.state.grimoire
+        g.reminder_tokens = [t for t in g.reminder_tokens if not (t.token == "Master" and t.character == "butler")]
+
+    def bound_butler(self) -> Optional[int]:
+        """The seat that votes as the Butler: it may only vote if its Master does. Living only: the
+        dead have no ability, so a dead Butler spends its ghost vote freely. A poisoned Butler isn't
+        actually bound, but doesn't know that, so it keeps to the rule like anyone who thinks they
+        are the Butler."""
+        return next((p.player_id for p in self.state.players if p.alive and p.believed_character == "butler"), None)
+
+    def vote_turns(self, nominee: int) -> List[int]:
+        """The order seats are asked in: clockwise, except that a Butler whose Master comes later
+        waits for them and goes straight after. At a table they'd watch their Master's hand."""
+        order = self.voting_order(nominee)
+        butler, master = self.bound_butler(), self.butler_master()
+        if butler in order and master in order and order.index(master) > order.index(butler):
+            order.remove(butler)
+            order.insert(order.index(master) + 1, butler)
+        return order
+
     def execution_threshold(self) -> int:
         return math.ceil(len(self.living_ids()) / 2)
 
@@ -1885,11 +1907,8 @@ _SHOT_AFTER = re.compile(
     r"^['’]s\b|^\W*(?:tomorrow|tonight|later|next|if|unless|when|once|a|an|did|failed|missed|was|proves|means|didn't)\b", re.I)
 
 
-def heard_slayer_shot(game: BotcGame, speaker: int, text: str) -> Optional[int]:
-    """The seat ``speaker`` just shot out loud ("I claim Slayer and shoot Opus"), or None."""
-    if not game.player(speaker).alive or game.has_shot(speaker):
-        return None
-    said = re.sub(r"[*_`]", "", str(text or "")).replace("’", "'").replace("…", " ").replace("...", " ")
+def _name_finder(game: BotcGame, speaker: int):
+    """(regex matching any player's name, "seat N" or "myself"; match -> seat or None)."""
     names = [(f"{n}", p.player_id) for p in game.state.players for n in {game.call_name(p.player_id), p.name}]
     names.sort(key=lambda x: -len(x[0]))
     # Names are matched as written: "Pro", "Flash" and "Red" are ordinary words in lower case.
@@ -1904,6 +1923,30 @@ def heard_slayer_shot(game: BotcGame, speaker: int, text: str) -> Optional[int]:
             return seat_of[w]
         n = int(w.split()[1]) - 1
         return n if 0 <= n < game.seat_count else None
+    return who, seat
+
+
+def butler_said_master(game: BotcGame, butler: int) -> Optional[int]:
+    """Who the Butler named to the Storyteller last night, as a suggestion for an unplaced token."""
+    night = f"Night {game.state.night_number}"
+    who, seat = _name_finder(game, butler)
+    for e in reversed(game.state.feed):
+        if e["when"] != night or e["to"] != [butler]:
+            continue
+        said = re.match(r"(?:You, privately to the Storyteller|Night \d+, you told the Storyteller|Night \d+, your action \(butler\)): (.*)",
+                        e["text"], re.S)
+        named = [x for x in (seat(m) for m in who.finditer(said.group(1))) if x not in (None, butler)] if said else []
+        if named:
+            return named[0]
+    return None
+
+
+def heard_slayer_shot(game: BotcGame, speaker: int, text: str) -> Optional[int]:
+    """The seat ``speaker`` just shot out loud ("I claim Slayer and shoot Opus"), or None."""
+    if not game.player(speaker).alive or game.has_shot(speaker):
+        return None
+    said = re.sub(r"[*_`]", "", str(text or "")).replace("’", "'").replace("…", " ").replace("...", " ")
+    who, seat = _name_finder(game, speaker)
 
     seen = 0   # where this sentence starts, so "Opus, I'm the Slayer. I shoot you." finds its Opus
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", said):
@@ -1994,7 +2037,7 @@ def tally_nomination(game: BotcGame, nominee: int, raw_votes: Dict[int, bool],
         p = game.player(voter)
         if not p.alive and not p.ghost_vote_available:
             continue
-        if p.character == "butler" and not game.is_impaired(p):
+        if p.character == "butler" and p.alive and not game.is_impaired(p):
             if master is None or not raw_votes.get(master, False):
                 continue  # the Butler may only vote when its Master votes
         valid.append(voter)
@@ -2028,11 +2071,18 @@ async def _collect_votes(game: BotcGame, agent: DayAgent, nominee: int, *, on_pu
     for speed; sequential again since 2026-12-06, because the running count is part of the game.)
     ``on_turn(voter, active)`` brackets each call so a UI can show whose turn it is; it fires in a
     finally, so a seat can't be left stuck 'thinking' when its call blows up.
+
+    The Butler may only vote if their Master does, so they're asked once the Master's hand is up, and
+    not at all if it stayed down (no call: there is nothing for them to decide).
     """
-    order = game.voting_order(nominee)
+    order = game.vote_turns(nominee)
+    butler, master = game.bound_butler(), game.butler_master()
     results: Dict[int, bool] = {}
     hands: List[int] = []
     for i, voter in enumerate(order):
+        if voter == butler and master not in hands:
+            results[voter] = False
+            continue
         obs = game.build_day_observation(voter)
         if on_turn:
             on_turn(voter, True)
@@ -2040,6 +2090,7 @@ async def _collect_votes(game: BotcGame, agent: DayAgent, nominee: int, *, on_pu
             resp = await agent.act(game, voter, {"kind": "vote", "nominee": nominee,
                                                  "votes_so_far": list(hands), "yes_so_far": len(hands),
                                                  "voted_before": order[:i], "still_to_vote": order[i + 1:],
+                                                 "master": master if voter == butler else None,
                                                  "observation": obs})
         finally:
             if on_turn:
@@ -2047,6 +2098,10 @@ async def _collect_votes(game: BotcGame, agent: DayAgent, nominee: int, *, on_pu
         results[voter] = bool((resp or {}).get("vote"))
         if results[voter]:
             hands.append(voter)
+    if butler in results and master is not None and master not in hands:
+        why = "kept their hand down" if master in results else "has no vote left"
+        game.feed(f"You couldn't vote on {game.call_name(nominee)}: your Master, {game.call_name(master)}, {why}.",
+                  to=[butler])
     return results
 
 

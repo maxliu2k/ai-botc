@@ -1059,6 +1059,7 @@ async def st_op(req: Request) -> JSONResponse:
                 game.feed(f"End of Day {stt.day_number}: "
                           + (" and ".join(executed) + (" were" if len(executed) > 1 else " was") + " executed."
                              if executed else "nobody was executed."))
+                game.clear_master()   # the Butler chooses again tonight
                 game.st_set_phase(botc.PHASE_NIGHT, night=stt.night_number + 1)
         elif op == "record_nomination":
             game.st_record_nomination(int(body["nominator"]), int(body["nominee"]),
@@ -1268,7 +1269,10 @@ async def st_ai_vote(req: Request) -> JSONResponse:
 
     Seats vote one at a time, clockwise from the nominee's left, each seeing the hands already up
     (the engine's ``_collect_votes``). The thinking light moves round the table as they decide;
-    the page then reveals the hands with the needle and offers the one outcome the count allows."""
+    the page then reveals the hands with the needle and offers the one outcome the count allows.
+
+    A living Butler may only vote if their Master does, so the vote can't start until the Storyteller
+    has marked today's Master: a 409 with ``need_master`` asks the page to settle it first."""
     game = STATE.get("game")
     if game is None:
         return JSONResponse({"error": "no editable game — call /st/new first"}, status_code=400)
@@ -1277,6 +1281,11 @@ async def st_ai_vote(req: Request) -> JSONResponse:
         nominee = _require_seat(body, game, "nominee")
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    butler, master = game.bound_butler(), game.butler_master()
+    if butler is not None and master is None:
+        return JSONResponse({"error": f"{game.call_name(butler)} is the Butler and has no Master marked today.",
+                             "need_master": {"butler": butler, "said": botc.butler_said_master(game, butler)}},
+                            status_code=409)
     try:
         raw = await botc._collect_votes(
             game, _VoteSeats(), nominee,
@@ -1286,7 +1295,9 @@ async def st_ai_vote(req: Request) -> JSONResponse:
         emit("ai_error", where="vote", seat=nominee, message=str(exc))
         return JSONResponse({"error": str(exc)}, status_code=502)
     yes = sorted(s for s, v in raw.items() if v)
+    barred = butler is not None and master not in yes
     return JSONResponse({"ok": True, "nominee": nominee, "yes": yes,
+                         "barred": {"butler": butler, "master": master} if barred else None,
                          "order": game.voting_order(nominee)})
 
 
@@ -4082,7 +4093,8 @@ function nominationCounted(){ return !!(nomination && nomination.faced && !nomin
 // (a tie with whoever is up empties the block), or Close.
 function resolveNomination(){
   if(!nominationCounted()) return;
-  const v=voteVerdict(nomination.votes.size, nomination.nominee, blockSeat, blockVotes);
+  const v=voteVerdict(nomination.votes.size, nomination.nominee, blockSeat, blockVotes), bar=nomination.barred;
+  if(bar) add('action', `<b>${esc(callName(bar.butler))}</b> (the Butler) couldn't vote: ${esc(callName(bar.master))}, their Master, didn't.`);
   if(v.qualifies){
     const seat=nomination.nominee, prev=blockSeat, prevVotes=blockVotes;   // the block before this vote
     blockSeat=seat; blockVotes=nomination.votes.size;            // put nominee on the block, replacing any prior
@@ -4233,15 +4245,36 @@ async function aiVotes(){
   try{
     const r=await fetch('/st/ai/vote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nominee})});
     const d=await r.json();
+    if(d.need_master){   // today's Master isn't marked: ask, mark it, and take the vote again
+      const m=await askMaster(d.need_master.butler, d.need_master.said);
+      if(m==null){ statusEl.textContent='The vote needs the Butler\'s Master. Retry vote to choose.'; return false; }
+      flyReminder(m, 'Master', 'butler', 'reminder');
+      await op({op:'add_reminder', seat:m, token:'Master', character:'butler', kind:'reminder'});
+      return nomination && nomination.nominee===nominee ? aiVotes() : false;
+    }
     if(!r.ok){ statusEl.textContent='Vote stopped: '+(d.error||r.status)+' Retry vote to ask again.'; return false; }
     if(nomination && nomination.nominee===nominee && !nomination.faced){
-      nomination.votes=new Set(d.yes||[]);
+      nomination.votes=new Set(d.yes||[]); nomination.barred=d.barred||null;
       statusEl.textContent=(d.yes||[]).length+' hand'+((d.yes||[]).length===1?'':'s')+' up — counting…';
       return true;
     }
     return false;
   }catch(e){ statusEl.textContent='Vote error: '+e; return false; }
   finally{ if(nomination) { renderNomination(); layoutCircle(); } }
+}
+// Who the Butler chose last night, when no Master token is on the board. What they told the
+// Storyteller is offered first. Resolves to a seat, or null if it's dismissed.
+let masterAsk=null;
+function askMaster(butler, said){
+  return new Promise(res=>{
+    const ids=Object.keys(seats).map(Number).filter(s=>s!==butler).sort((a,b)=>(b===said)-(a===said) || a-b);
+    overlay.innerHTML=`<div class="panel deathpanel masterpanel"><h3>Who is ${esc(callName(butler))}'s Master today?</h3>`
+      +`<p class="muted">${esc(callName(butler))} is the Butler and may only vote if their Master does.${said!=null?` Last night they named ${esc(callName(said))}.`:''}</p>`
+      +`<div class="deathopts">`+ids.map(s=>`<button class="btn${s===said?'':' ghost'}" data-master="${s}">${esc(callName(s))}${seats[s].alive?'':' (dead)'}</button>`).join('')+`</div></div>`;
+    overlay.classList.add('on');
+    masterAsk=res;
+    overlay.querySelectorAll('[data-master]').forEach(b=>b.onclick=()=>{ masterAsk=null; closeOverlay(); res(+b.dataset.master); });
+  });
 }
 nombarEl.addEventListener('click',e=>{ const b=e.target.closest('[data-nom]'); if(!b) return;
   const a=b.dataset.nom; if(a==='run') runVote(); else if(a==='resolve') resolveNomination(); else if(a==='cancel') cancelNomination(); });
@@ -4641,7 +4674,8 @@ function followPhase(prev, st){
 }
 
 /* overlays */
-function closeOverlay(){ if(demonAsk && overlay.querySelector('.demonpanel')) demonAsk=false; overlay.classList.remove('on'); overlay.innerHTML=''; if(typeof talksView!=='undefined') talksView=null;
+function closeOverlay(){ if(masterAsk && overlay.querySelector('.masterpanel')){ const r=masterAsk; masterAsk=null; r(null); }
+  if(demonAsk && overlay.querySelector('.demonpanel')) demonAsk=false; overlay.classList.remove('on'); overlay.innerHTML=''; if(typeof talksView!=='undefined') talksView=null;
   if(typeof costView!=='undefined'){ costView=false; const t=document.getElementById('costTip'); if(t) t.style.display='none'; } }
 overlay.onclick=e=>{ if(e.target===overlay) closeOverlay(); };
 // `disable` is optional: a predicate over the script row. Disabled entries grey out and go dead —
@@ -5682,6 +5716,22 @@ function resetGame(){ shot=null; haveShot=new Set(); demonAsk=false; shotTold=fa
   nomination=null; nomPending=null; blockSeat=null; blockVotes=0; revealed.clear();
   talkThreads={}; talkOrder=[]; talkTurnLines=new Set(); Object.keys(postgameComments).forEach(k=>delete postgameComments[k]); clearTimeout(clearT);
   streamGame=null; lastSeq=-1; lastSig=null;   // the board no longer follows any history
+  clearLeftovers();
+}
+// What belongs to one game and isn't redrawn from the next one's events. Abort used to leave the
+// reminder tokens on the empty table, and the private chats in the page: a seat's old conversation
+// was still there when it was opened again, even in the next game.
+function clearLeftovers(){
+  closeChat(); for(const k in chatHistory) delete chatHistory[k]; seatLogText='';
+  reminderTokens=[]; bluffs=[]; redHerring=null; bluffPending=null; document.body.classList.remove('bluff-arm');
+  clearTimeout(flyT); flyingRm=null; $('#rmfly').innerHTML=''; clearTimeout(bluffHomeT); bluffHidden=null;
+  pendingAnim={}; liveAnim={}; clearTimeout(liveT);
+  executedToday=[]; nightDone.clear(); nightDoneKey=null; whisperCfg.day=null; whisperCfg.touched=false;
+  disc.active=disc.paused=disc.nomHold=disc.pickArmed=false; disc.override=null; discInterrupted=false;
+  noms.active=noms.waiting=false; nomsOpenDay=null; aiPhase={running:false, label:''};
+  for(const k in streamState) delete streamState[k];   // a line still arriving belongs to the old table
+  ttsQueue.length=0; ttsStopAll();
+  for(const k in bubbleEls){ if(bubbleEls[k]&&bubbleEls[k].remove) bubbleEls[k].remove(); delete bubbleEls[k]; }
 }
 function newGame(){ resetGame(); logEl.innerHTML=''; startGame(); }
 $('#hdrctl').addEventListener('click',e=>{ const b=e.target.closest('[data-hc]'); if(!b) return;

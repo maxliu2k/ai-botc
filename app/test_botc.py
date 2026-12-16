@@ -1114,6 +1114,9 @@ def test_votes_go_round_the_table_one_at_a_time() -> None:
     from app import botc
 
     game = BotcGame(SEATS_10)
+    for p in game.state.players:   # a Butler would wait for its Master (tested on its own)
+        if p.believed_character == "butler":
+            game.st_set_character(p.player_id, "recluse")
     in_flight, peak, seen = [0], [0], []
 
     class Voter(botc.DayAgent):
@@ -1134,6 +1137,114 @@ def test_votes_go_round_the_table_one_at_a_time() -> None:
         assert up == [s for s in order[:i] if s % 2 == 0], "each seat sees the hands already up"
         assert later == order[i + 1:]
     assert sum(votes.values()) == sum(1 for s in order if s % 2 == 0)
+
+
+def test_the_butler_votes_after_their_master_or_not_at_all() -> None:
+    """Votes go round one at a time, so a Butler sitting before their Master was asked before the
+    Master had voted, and in Storyteller games their hand counted whatever the Master did."""
+    from app import botc, botc_agents, avalon
+    butler, nominee = 1, 0                        # clockwise from the nominee: 1, 2, ... 7, 0
+
+    def board(master):
+        game = _shot_game(("chef", "butler", "recluse", "mayor", "empath", "poisoner", "scarletwoman", "imp"))
+        if master is not None:
+            game.st_add_reminder(master, "Master", "butler")
+        return game
+
+    def vote(game, hands):
+        asked = []
+
+        class Voter(botc.DayAgent):
+            async def act(self, g, seat, request):
+                asked.append((seat, request["master"], list(request["votes_so_far"])))
+                return {"vote": seat in hands}
+        return asyncio.run(botc._collect_votes(game, Voter(), nominee)), asked
+
+    # The Master votes later: the Butler waits, then is asked knowing the Master's hand is up.
+    votes, asked = vote(board(4), {butler, 4})
+    assert [s for s, _, _ in asked] == [2, 3, 4, 1, 5, 6, 7, 0]
+    assert asked[3] == (butler, 4, [4]) and votes[butler] is True
+    assert all(m is None for s, m, _ in asked if s != butler)
+    # The Master keeps their hand down: the Butler isn't asked, and learns why. Nobody else does.
+    game = board(4)
+    votes, asked = vote(game, {butler, 2})
+    assert butler not in [s for s, _, _ in asked] and votes[butler] is False
+    assert game.state.feed[-1]["to"] == [butler] and "your Master, Flash, kept their hand down" in game.state.feed[-1]["text"]
+    # The Master already voted: the Butler keeps its own place. (Nominee 3: 4, 5, 6, 7, 0, 1, ...)
+    game = board(7)
+    assert game.vote_turns(3) == game.voting_order(3)
+    # Their Master is dead with no vote left: never asked. With a ghost vote, they still can be.
+    game = board(4); game.st_set_alive(4, False)
+    assert vote(game, {butler, 4})[0][butler] is True
+    game.st_set_ghost_vote(4, False)
+    votes, asked = vote(game, {butler, 4})
+    assert votes[butler] is False and "has no vote left" in game.state.feed[-1]["text"]
+    # A dead Butler has no ability: the ghost vote is theirs to spend.
+    game = board(4); game.st_set_alive(butler, False)
+    votes, asked = vote(game, {butler})
+    assert votes[butler] is True and asked[0][0] == butler and tally_nomination(game, nominee, votes)["yes"] == 1
+
+    # What the Butler reads, and that the choice ends at dusk.
+    game = board(4)
+    assert botc_agents._seat_status(game, butler)["your_master_today"].startswith("Flash.")
+    assert "your_master_today" not in botc_agents._seat_status(game, 4)
+    captured, real = {}, avalon.call_model_json
+
+    async def fake_json(alias, system, user, **kw):
+        captured["user"] = user
+        return {"vote": True, "statement": "ok"}
+    avalon.call_model_json = fake_json
+    try:
+        asyncio.run(botc_agents.LLMDayAgent().act(game, butler, {"kind": "vote", "nominee": 0, "votes_so_far": [4],
+                                                                  "voted_before": [2, 3, 4], "master": 4}))
+    finally:
+        avalon.call_model_json = real
+    assert "your Master, Flash, has their hand up, so you may vote too" in captured["user"]
+    game.clear_master()
+    assert game.butler_master() is None
+
+
+def test_a_vote_waits_for_the_butlers_master_to_be_marked() -> None:
+    """No Master token means the rule can't be applied, so the page is told to ask, with whoever
+    the Butler named last night. Dusk takes yesterday's token off."""
+    from app import botc, botc_server
+
+    class _Req:
+        def __init__(self, body): self._body = body
+        async def json(self): return self._body
+
+    saved = {k: botc_server.STATE.get(k) for k in ("game", "events", "dawn_pending", "dawn_by", "ai_busy")}
+    persist, archive, seats = botc_server._persist, botc_server._archive, botc_server._VoteSeats
+    botc_server._persist = botc_server._archive = lambda *a, **k: None   # never write a real save
+
+    class Hands(botc.DayAgent):
+        async def act(self, g, seat, request):
+            return {"vote": seat in (1, 2, 3)}
+    botc_server._VoteSeats = Hands
+    try:
+        game = _shot_game(("chef", "butler", "recluse", "mayor", "empath", "poisoner", "scarletwoman", "imp"))
+        game.feed("=", to=None)
+        game.st_set_phase(botc.PHASE_NIGHT, night=1)
+        game.feed("Storyteller, privately to you: choose your master (not yourself).", to=[1])
+        game.feed("You, privately to the Storyteller: Terra here. I'll serve Opus, not Grok.", to=[1])
+        game.st_set_phase(botc.PHASE_DAY_DISCUSSION, day=1)
+        botc_server.STATE.update(game=game, events=[], dawn_pending=set(), dawn_by={}, ai_busy=False)
+        ask = lambda: asyncio.run(botc_server.st_ai_vote(_Req({"nominee": 0})))
+        r = ask()
+        assert r.status_code == 409 and json.loads(r.body)["need_master"] == {"butler": 1, "said": 3}
+        op = lambda **b: asyncio.run(botc_server.st_op(_Req(b)))
+        op(op="add_reminder", seat=3, token="Master", character="butler")
+        r = json.loads(ask().body)
+        assert r["yes"] == [1, 2, 3] and r["barred"] is None
+        op(op="toggle_phase")                                       # dusk
+        assert game.butler_master() is None
+        op(op="add_reminder", seat=4, token="Master", character="butler")
+        game.st_set_phase(botc.PHASE_DAY_DISCUSSION, day=2)
+        r = json.loads(ask().body)
+        assert r["yes"] == [2, 3] and r["barred"] == {"butler": 1, "master": 4}
+    finally:
+        botc_server._persist, botc_server._archive, botc_server._VoteSeats = persist, archive, seats
+        botc_server.STATE.update(saved)
 
 
 def test_vote_prompt_shows_the_running_count():
